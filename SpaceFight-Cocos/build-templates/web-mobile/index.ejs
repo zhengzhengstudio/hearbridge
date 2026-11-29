@@ -31,7 +31,7 @@
         <img src="spacefight-icon.png" alt="SpaceFight">
         <span><b>SPACEFIGHT</b><small>INTERCEPTOR COMMAND</small></span>
       </div>
-      <div class="build-readout"><i></i> 本机战斗核心 <b>0.13.42</b></div>
+      <div class="build-readout"><i></i> 本机战斗核心 <b>0.13.49</b></div>
     </header>
 
     <section class="launch-briefing">
@@ -101,7 +101,7 @@
     <footer class="launch-footer">
       <span>LOCAL SIMULATION</span>
       <span>WEBGL 2 / LANDSCAPE</span>
-      <span>BUILD 106</span>
+      <span>BUILD 113</span>
     </footer>
   </main>
 
@@ -180,17 +180,19 @@
             <p id="OutpostMechanicStatus" role="status">R-7 有一条货箱搜救委托。</p>
           </div>
         </section>
-        <section class="outpost-supplies">
-          <h3>补给物资</h3>
-          <div class="supply-grid">
-            <figure class="supply-wide"><img src="supply-energy.jpg" alt="能量电池"><figcaption>能量电池<small>补充武器能量</small></figcaption></figure>
-            <figure><img src="supply-repair.jpg" alt="维修包"><figcaption>维修包<small>修复船体装甲</small></figcaption></figure>
-            <figure><img src="supply-shield.jpg" alt="护盾包"><figcaption>护盾包<small>重建护盾层</small></figcaption></figure>
-            <figure><img src="supply-loot.jpg" alt="战利品箱"><figcaption>战利品箱<small>装备类货物</small></figcaption></figure>
-            <figure><img src="supply-scrap.jpg" alt="合金废料"><figcaption>合金废料<small>材料类货物</small></figcaption></figure>
-            <figure class="supply-wide"><img src="supply-data.jpg" alt="数据核心"><figcaption>数据核心<small>情报类货物</small></figcaption></figure>
+        <section class="outpost-supplies" id="FreightBench">
+          <h3>货运配平</h3>
+          <p>点货箱切换待装、左舱、右舱，两舱都达到指定载重即可放行。</p>
+          <div class="freight-grid">
+            <button type="button" data-crate><img src="supply-energy.jpg" alt=""><span></span><b></b></button>
+            <button type="button" data-crate><img src="supply-repair.jpg" alt=""><span></span><b></b></button>
+            <button type="button" data-crate><img src="supply-shield.jpg" alt=""><span></span><b></b></button>
+            <button type="button" data-crate><img src="supply-loot.jpg" alt=""><span></span><b></b></button>
+            <button type="button" data-crate><img src="supply-scrap.jpg" alt=""><span></span><b></b></button>
+            <button type="button" data-crate><img src="supply-data.jpg" alt=""><span></span><b></b></button>
           </div>
-          <p class="outpost-ai">舱内场景与物资图标由 AI 生成</p>
+          <output aria-live="polite"></output> <button type="button" data-dispatch disabled>确认放行</button>
+          <p class="outpost-ai">舱内背景与货物图标由 AI 生成</p>
         </section>
       </div>
       <footer><span id="OutpostVitals"></span><button id="OutpostLoadout" type="button">进入装配台</button><button id="OutpostUndock" type="button">离港出击</button></footer>

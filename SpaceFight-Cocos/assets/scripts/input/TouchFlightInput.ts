@@ -138,6 +138,7 @@ export class TouchFlightInput {
     );
     const pitchDirection = this.settings.invertY ? 1 : -1;
     const activeActions = new Set(this.actions.values());
+    const cameraPressed = this.pendingTaps.has('cameraToggle');
     this.pendingTaps.forEach((action) => activeActions.add(action));
     this.pendingTaps.clear();
     const command = normalizeFlightCommand({
@@ -148,7 +149,7 @@ export class TouchFlightInput {
       primaryFire: activeActions.has('primaryFire'),
       secondaryFire: activeActions.has('secondaryFire'),
       boost: activeActions.has('boost'),
-      cameraToggle: activeActions.has('cameraToggle'),
+      cameraToggle: cameraPressed,
       pause: activeActions.has('pause'),
       returnRequested: activeActions.has('returnRequested'),
       advanceRequested: activeActions.has('advanceRequested'),

@@ -13,6 +13,7 @@ import {
 } from 'cc';
 import { PRIMARY_OUTPOST_POSITION } from '../core/CombatSimulation';
 import { STATION_WALK_TERMINALS } from '../core/StationWalkSystem';
+import { HunyuanStationProps } from './HunyuanStationProps';
 import {
   createWorldStreamProfile,
   type WorldStreamProfile,
@@ -78,7 +79,7 @@ export class WorldStreamer {
   private readonly chunkPool: WorldChunk[] = [];
   private readonly stationMaterial = createMaterial(new Color(76, 101, 120, 255), 0.82, 0.3);
   private readonly stationGlowMaterial = createMaterial(new Color(45, 188, 208, 255), 0.35, 0.22);
-  private readonly stationDarkMaterial = createMaterial(new Color(24, 34, 42, 255), 0.9, 0.24);
+  private readonly stationDarkMaterial = createMaterial(new Color(58, 72, 82, 255), 0.9, 0.24);
   private readonly stationBeaconMaterial = createMaterial(new Color(245, 153, 48, 255), 0.18, 0.2);
   private readonly stationInteriorMaterial = createMaterial(new Color(132, 148, 154, 255), 0.62, 0.48);
   private readonly stationGlassMaterial = createMaterial(new Color(38, 116, 140, 255), 0.4, 0.18);
@@ -94,8 +95,8 @@ export class WorldStreamer {
   // 2026-11-19：原本残骸混用亮灰蓝 stationMaterial + 灰褐 debrisMaterial，
   // 真机像一堆斑驳白灰方块（用户称「斑点」）。统一成暗冷灰岩石色，只留一个
   // 略亮的变体做层次，不再出现跳脱的亮蓝白块。
-  private readonly debrisMaterial = createMaterial(new Color(42, 48, 54, 255), 0.05, 0.95);
-  private readonly debrisAccentMaterial = createMaterial(new Color(58, 66, 72, 255), 0.05, 0.92);
+  private readonly debrisMaterial = createMaterial(new Color(79, 85, 90, 255), 0.05, 0.95);
+  private readonly debrisAccentMaterial = createMaterial(new Color(112, 119, 122, 255), 0.05, 0.92);
   private readonly stationRingMesh = utils.createMesh(primitives.torus(5.8, 0.48, {
     radialSegments: 16,
     tubularSegments: 32,
@@ -220,10 +221,24 @@ export class WorldStreamer {
       this.chunkPool.push(this.createChunk(index));
     }
     this.loadDetailedOutpost(this.profile.detailedOutpost ? 'models' : 'models-low');
+    // 3D 混元精细建模：只加载一次，成功后应用到主前哨 chunk(0,0) 的 InteriorDetail。
+    // 每个 chunk 都有一份 detail，但只有主前哨会被玩家走进去（recycleChunk 里点亮）。
+    // ?hy=0 调试开关：跳过混元增强，保留原程序化建模，用于 A/B 对比排查。
+    const hyDisabled = typeof window !== 'undefined'
+      && new URLSearchParams(window.location.search).get('hy') === '0';
+    this.hunyuanProps.setDisabled(hyDisabled);
+    this.hunyuanProps.load(() => {
+      if (this.disposed) return;
+      const mainDetail = this.activeChunks.get(chunkKey(0, 0))?.station
+        .getChildByName('StationInterior')?.getChildByName('InteriorDetail');
+      if (mainDetail?.isValid) this.hunyuanProps.apply(mainDetail);
+    });
   }
 
   private stationAnimationTime = 0;
   private detailedOutpost: Prefab | null = null;
+  /** 3D 混元精细建模增强层：加载成功后替换站内程序化终端/NPC/货箱/舱门。 */
+  private readonly hunyuanProps = new HunyuanStationProps();
   private disposed = false;
   /** 主前哨是否处于舱内行走态：为 true 时 GLB 外壳保持隐藏，不被异步加载/回收重新点亮。 */
   private interiorMode = false;
@@ -243,7 +258,12 @@ export class WorldStreamer {
     if (!chunk) return;
     const station = chunk.station;
     const detail = station.getChildByName('StationInterior')?.getChildByName('InteriorDetail');
-    if (detail) detail.active = true;
+    if (detail) {
+      detail.active = true;
+      // 进站时兜底应用混元模型：覆盖「prefab 加载完成时主 chunk 尚未激活」的时序竞态。
+      // apply 内部幂等（applied 标志），重复调用无副作用。
+      if (active && detail.isValid) this.hunyuanProps.apply(detail);
+    }
     const shell = station.getChildByName('DetailedOutpostGLB');
     if (shell) shell.active = !active;
   }
@@ -295,22 +315,29 @@ export class WorldStreamer {
         return;
       }
       this.detailedOutpost = prefab;
-      const approach = this.activeChunks.get(chunkKey(0, 0));
-      if (approach) this.updateOutpostExterior(approach.station, true);
+      // GLB 加载完成时遍历所有已激活的空间站补挂精细外观：
+      // 旧版只刷出生点那一座，其它站永远是青色占位几何（用户反馈「站外建模没了」）。
+      for (const chunk of this.activeChunks.values()) {
+        if (chunk.station.active) {
+          this.updateOutpostExterior(chunk.station, chunk.gridX === 0 && chunk.gridZ === 0);
+        }
+      }
     });
   }
 
   private updateOutpostExterior(station: Node, isApproach: boolean): void {
     if (!this.detailedOutpost) return;
     let visual = station.getChildByName('DetailedOutpostGLB');
-    if (!visual && isApproach) {
+    if (!visual) {
       visual = instantiate(this.detailedOutpost);
       visual.name = 'DetailedOutpostGLB';
       visual.setParent(station);
     }
-    if (!visual) return;
-    // 舱内行走态下外壳必须保持隐藏（它的背面会包住舱室成为纯色挡墙）。
-    visual.active = isApproach && !this.interiorMode;
+    // 精细 GLB 现在取代程序化外壳，在所有空间站显示（不再只限出生点 chunk）。
+    // 例外：主前哨处于舱内行走态时隐藏外壳——它的背面会包住舱室成为纯色挡墙，
+    // 此时内景由 StationInterior/InteriorDetail 承担，程序化外壳也一并关掉。
+    const shellHiddenForInterior = isApproach && this.interiorMode;
+    visual.active = !shellHiddenForInterior;
     const fallbackExterior = new Set([
       'StationRing.UpperAssembly',
       'StationRing.LowerAssembly',
@@ -321,9 +348,10 @@ export class WorldStreamer {
       'StationArmorShell',
       'CommandDeck',
     ]);
+    // 精细 GLB 已加载：程序化外壳一律关掉，避免青色占位几何与精细建模叠加穿模。
     for (const child of station.children) {
       if (fallbackExterior.has(child.name) || child.name.startsWith('DockingArm.')) {
-        child.active = !isApproach;
+        child.active = false;
       }
     }
   }
@@ -332,7 +360,6 @@ export class WorldStreamer {
     chunk.gridX = gridX;
     chunk.gridZ = gridZ;
     const isSpawnChunk = gridX === 0 && gridZ === 0;
-    this.updateOutpostExterior(chunk.station, isSpawnChunk);
     const stationChunk = isSpawnChunk || Math.abs(gridX * 17 + gridZ * 31) % 11 === 0;
     const facilityIndex = Math.abs(gridX * 13 + gridZ * 23) % 11;
     const facilityChunk = !stationChunk && facilityIndex < 6;
@@ -340,6 +367,9 @@ export class WorldStreamer {
       ? isSpawnChunk ? 'OutpostApproach' : `StationChunk[${gridX},${gridZ}]`
       : facilityChunk ? `FacilityChunk[${gridX},${gridZ}]` : `DebrisChunk[${gridX},${gridZ}]`;
     chunk.station.active = stationChunk;
+    // 只给真正的空间站 chunk 挂精细 GLB：非站点 chunk 的 station 节点本就 inactive，
+    // 在那里 instantiate 只会白建 25 份模型。
+    if (stationChunk) this.updateOutpostExterior(chunk.station, isSpawnChunk);
     chunk.facility.active = facilityChunk;
     // The approach lane keeps lightweight asteroid cover even when the outpost occupies the chunk.
     chunk.debris.active = isSpawnChunk || (!stationChunk && !facilityChunk);
@@ -352,7 +382,10 @@ export class WorldStreamer {
     chunk.station.setScale(stationScale, stationScale, stationScale);
     // 只有主前哨点亮细节内景：玩家真正走进去的是这一座，远处的站仍保持低开销。
     const interiorDetail = chunk.station.getChildByName('StationInterior')?.getChildByName('InteriorDetail');
-    if (interiorDetail) interiorDetail.active = isSpawnChunk;
+    if (interiorDetail) {
+      interiorDetail.active = isSpawnChunk;
+      if (isSpawnChunk) this.hunyuanProps.apply(interiorDetail);
+    }
 
     const driftX = (hashCoordinate(gridX, gridZ, 1) - 0.5) * CHUNK_SIZE * 0.42;
     const driftY = (hashCoordinate(gridX, gridZ, 2) - 0.5) * 18;
@@ -861,7 +894,7 @@ export class WorldStreamer {
 
     // 五个交互点的实体化模型：终端台底座 / 倾斜屏幕 / 悬浮光柱 / 地面光圈。
     for (const terminal of STATION_WALK_TERMINALS) {
-      if (terminal.id === 'undock') continue;
+      if (terminal.id === 'undock' || terminal.id === 'mechanic') continue;
       const accent = terminal.id === 'mechanic' ? this.stationWarmMaterial : this.stationScreenMaterial;
       part(`TerminalBase.${terminal.id}`, this.consoleMesh, this.stationTrimMaterial,
         terminal.x, -1.48, terminal.z);
@@ -893,6 +926,7 @@ export class WorldStreamer {
         );
       }
     }
+
   }
 
   private animateStations(): void {

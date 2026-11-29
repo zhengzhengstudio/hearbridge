@@ -402,6 +402,16 @@ export class BrowserInputBridge {
     canvas.addEventListener('pointerup', pointerEnd);
     canvas.addEventListener('pointercancel', pointerEnd);
     windowRef.addEventListener('resize', resize);
+    const boundKeys = new Set(Object.values(this.settings.keyBindings).flat());
+    const keyboardMode = (event: KeyboardEvent): void => {
+      if (this.router.currentMode() === 'desktop' || inputModeOverride(documentRef)
+        || this.roles.size || documentRef.body.dataset.playing !== 'true'
+        || documentRef.body.dataset.docked === 'true' || event.isComposing
+        || event.ctrlKey || event.altKey || event.metaKey || !boundKeys.has(event.code)
+        || (event.target as Element | null)?.closest?.('input, select, textarea, button, [contenteditable="true"]')) return;
+      this.setMode('desktop', documentRef);
+    };
+    documentRef.addEventListener('keydown', keyboardMode, true);
     windowRef.addEventListener('blur', blur);
     windowRef.addEventListener('pagehide', onPageHide);
     documentRef.addEventListener('visibilitychange', onVisibilityChange);
@@ -412,6 +422,7 @@ export class BrowserInputBridge {
       canvas.removeEventListener('pointerup', pointerEnd);
       canvas.removeEventListener('pointercancel', pointerEnd);
       windowRef.removeEventListener('resize', resize);
+      documentRef.removeEventListener('keydown', keyboardMode, true);
       windowRef.removeEventListener('blur', blur);
       windowRef.removeEventListener('pagehide', onPageHide);
       documentRef.removeEventListener('visibilitychange', onVisibilityChange);

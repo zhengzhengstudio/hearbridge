@@ -45,7 +45,9 @@ export class DesktopFlightInput {
   private mouseX = 0;
   private mouseY = 0;
   private primaryFire = false;
+  private primaryTap = false;
   private secondaryFire = false;
+  private secondaryTap = false;
   private cameraTogglePending = false;
   private pausePending = false;
   private returnPending = false;
@@ -68,6 +70,8 @@ export class DesktopFlightInput {
   }
 
   handlePointerLockChange(locked: boolean): void {
+    this.secondaryTap = false;
+    this.primaryTap = false;
     this.pointerLocked = locked;
     this.primaryFire = false;
     this.secondaryFire = false;
@@ -83,8 +87,12 @@ export class DesktopFlightInput {
   }
 
   handleMouseButton(button: number, pressed: boolean): void {
+    if (button === 0 && pressed) this.primaryTap = true;
     if (button === 0) this.primaryFire = pressed;
-    if (button === 2) this.secondaryFire = pressed;
+    if (button === 2) {
+      this.secondaryFire = pressed;
+      if (pressed) this.secondaryTap = true;
+    }
   }
 
   handleKeyDown(event: DesktopKeyEvent): boolean {
@@ -93,6 +101,8 @@ export class DesktopFlightInput {
     if (!event.repeat && this.bindings.cameraToggle.includes(code)) this.cameraTogglePending = true;
     if (!event.repeat && this.bindings.pause.includes(code)) this.pausePending = true;
     if (!event.repeat && this.bindings.returnRequested.includes(code)) this.returnPending = true;
+    if (!event.repeat && this.bindings.primaryFire.includes(code)) this.primaryTap = true;
+    if (!event.repeat && this.bindings.secondaryFire.includes(code)) this.secondaryTap = true;
     this.keys.add(code);
     return true;
   }
@@ -113,8 +123,8 @@ export class DesktopFlightInput {
         * (this.settings.invertY ? 1 : -1),
       boost: pressed('boost'),
       // 鼠标左右键与键盘绑定并存，任何一端按下都算开火。
-      primaryFire: this.primaryFire || pressed('primaryFire'),
-      secondaryFire: this.secondaryFire || pressed('secondaryFire'),
+      primaryFire: this.primaryTap || this.primaryFire || pressed('primaryFire'),
+      secondaryFire: this.secondaryTap || this.secondaryFire || pressed('secondaryFire'),
       swapWeapons: pressed('swapWeapons'),
       deviceAbility: pressed('deviceAbility'),
       cameraToggle: this.cameraTogglePending,
@@ -129,10 +139,14 @@ export class DesktopFlightInput {
     this.cameraTogglePending = false;
     this.pausePending = false;
     this.returnPending = false;
+    this.primaryTap = false;
+    this.secondaryTap = false;
     return command;
   }
 
   releaseAll(): void {
+    this.secondaryTap = false;
+    this.primaryTap = false;
     this.keys.clear();
     this.mouseX = 0;
     this.mouseY = 0;

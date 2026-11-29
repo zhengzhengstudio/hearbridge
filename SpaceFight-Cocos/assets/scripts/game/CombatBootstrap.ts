@@ -6,6 +6,7 @@ import {
   CurveRange,
   director,
   DirectionalLight,
+  Vec4,
   game,
   GradientRange,
   Material,
@@ -50,6 +51,7 @@ import {
 } from '../core/StationSystem';
 import {
   StationWalkSystem,
+  walkFrameTime, walkHeading, orbitDrive,
   STATION_WALK_START,
   STATION_WALK_BOUNDS,
   STATION_WALK_TERMINALS,
@@ -487,6 +489,7 @@ export class CombatBootstrap extends Component {
   /** 行走化身所在节点（挂在前哨站内场景里，随 StationInterior 一起移动）。 */
   private walkAvatar: Node | null = null;
   private walkAvatarGlow: Node | null = null;
+  private walkFreightBox: Node | null = null;
   /** 五个能量核心的可视节点，收集后隐藏。 */
   private readonly walkCoreNodes = new Map<number, Node>();
   /** 三个限时巡检信标的可视节点，按序点亮。 */
@@ -516,7 +519,6 @@ export class CombatBootstrap extends Component {
    * 不再把镜头硬锁死在单一跟随位，玩家在站内也能转视角。
    */
   private walkCameraMode = 0;
-  private walkCameraToggleHeld = false;
   /** 俯视机位的偏航角（摇杆水平输入可绕化身旋转视角），弧度。 */
   private walkOrbitYaw = 0;
   /** HUD 行走桥接：只读当前状态，HUD 不持有 StationWalkSystem。 */
@@ -1229,7 +1231,6 @@ export class CombatBootstrap extends Component {
     this.walkFacingX = 0;
     this.walkFacingZ = -1;
     this.walkCameraMode = 0;
-    this.walkCameraToggleHeld = false;
     this.walkOrbitYaw = 0;
     this.stationWalk.reset();
     this.inputRouter?.releaseAll();
@@ -1245,6 +1246,7 @@ export class CombatBootstrap extends Component {
       : new Vec3(PRIMARY_OUTPOST_POSITION.x, PRIMARY_OUTPOST_POSITION.y, PRIMARY_OUTPOST_POSITION.z);
 
     this.buildWalkAvatar();
+    if (this.walkFreightBox) this.walkFreightBox.active = false;
     for (const core of STATION_WALK_CORES) {
       this.walkCoreNodes.get(core.id)?.setWorldPosition(this.walkLocal(core.x, core.z));
     }
@@ -1317,6 +1319,8 @@ export class CombatBootstrap extends Component {
     addPart('WingL', new Vec3(0.42, 0.05, 0.3), new Vec3(-0.34, -0.02, 0.12), dark);
     addPart('WingR', new Vec3(0.42, 0.05, 0.3), new Vec3(0.34, -0.02, 0.12), dark);
     addPart('Cockpit', new Vec3(0.2, 0.1, 0.3), new Vec3(0, 0.1, -0.16), glow);
+    addPart('FreightPod', new Vec3(.34, .26, .42), new Vec3(0, .18, .23), hull);
+    this.walkFreightBox = root.getChildByName('FreightPod');
     const thruster = new Node('ThrusterGlow');
     thruster.setParent(root);
     thruster.setPosition(0, 0, 0.5);
@@ -1434,8 +1438,8 @@ export class CombatBootstrap extends Component {
     if (this.walkCameraMode === 1) {
       // 俯视：绕化身旋转（摇杆水平可转 yaw），从上方看清整个舱室布局与 NPC/终端。
       const radius = 5.2;
-      camX = pos.x + Math.sin(this.walkOrbitYaw) * radius;
-      camZ = pos.z - Math.cos(this.walkOrbitYaw) * radius;
+      camX = pos.x - facingX * radius;
+      camZ = pos.z - facingZ * radius;
       camY = 5.4;
       lookX = pos.x;
       lookZ = pos.z;
@@ -1474,6 +1478,9 @@ export class CombatBootstrap extends Component {
 
   private cycleWalkCamera(): void {
     this.walkCameraMode = (this.walkCameraMode + 1) % 3;
+    if (this.walkCameraMode === 1) {
+      this.walkOrbitYaw = Math.atan2(this.walkFacingX, -this.walkFacingZ);
+    }
     const names = [
       this.st('第三人称视角', 'Chase camera'),
       this.st('俯视全局视角', 'Top-down camera'),
@@ -1495,20 +1502,22 @@ export class CombatBootstrap extends Component {
     this.walkNoticeTime = Math.max(0, this.walkNoticeTime - deltaTime);
 
     // 视角键边沿切换机位（战斗里是座舱切换，站内改为三种视角循环），长按不连切。
-    if (command.cameraToggle && !this.walkCameraToggleHeld) this.cycleWalkCamera();
-    this.walkCameraToggleHeld = command.cameraToggle;
+    if (command.cameraToggle) this.cycleWalkCamera();
 
     let moveStrafe = command.strafe;
     let moveThrottle = command.throttle;
     if (this.walkCameraMode === 1) {
       // 俯视机位：摇杆水平转视角（yaw），前后照常移动——坦克式操控，看得清也走得动。
-      if (Math.abs(command.strafe) > 0.05) this.walkOrbitYaw += command.strafe * Math.min(deltaTime, 0.05) * 2.6;
-      moveStrafe = 0;
-      this.walkFacingX = Math.sin(this.walkOrbitYaw);
-      this.walkFacingZ = -Math.cos(this.walkOrbitYaw);
+      if (Math.abs(command.strafe) > 0.05) this.walkOrbitYaw += command.strafe * walkFrameTime(deltaTime) * 2.6;
+      const drive = orbitDrive(this.walkOrbitYaw, command.throttle);
+      moveStrafe = drive.strafe;
+      moveThrottle = drive.throttle;
+      this.walkFacingX = drive.x;
+      this.walkFacingZ = drive.z;
     } else if (Math.abs(command.strafe) > 0.05 || Math.abs(command.throttle) > 0.05) {
-      this.walkFacingX = command.strafe;
-      this.walkFacingZ = -command.throttle;
+      const facing = walkHeading(command.strafe, -command.throttle);
+      this.walkFacingX = facing.x;
+      this.walkFacingZ = facing.z;
     }
     const result = this.stationWalk.step({
       throttle: moveThrottle,
@@ -1553,6 +1562,17 @@ export class CombatBootstrap extends Component {
     }
     this.syncPatrolVisuals();
 
+    if (result.freight) {
+      if (this.walkFreightBox) this.walkFreightBox.active = result.freight === 'loaded';
+      this.walkNotice = result.freight === 'lost' ? this.st('货箱脱钩，返回左后货架重装', 'Cargo lost. Return to the port rack.')
+        : result.freight === 'loaded' ? this.st('已挂载：慢速送往右侧改装台', 'Loaded. Carry to the starboard refit bay.')
+        : this.st('易碎件已交付', 'Fragile delivery complete');
+      if (result.freight === 'delivered' && grantTickets(60, `spacefight.freight.${this.snapshot.mission.id}.${this.snapshot.tick}`).ok) {
+        this.nativeHud?.showTicketSettlement(60);
+      }
+      this.walkNoticeTime = 4;
+      this.gameAudio?.ui();
+    }
     this.updateWalkAvatarTransform(-command.strafe * 13);
     this.walkAvatarGlow?.setScale(1, 1, command.boost ? 2.5 : 1);
     this.updateWalkCamera();
@@ -1604,7 +1624,11 @@ export class CombatBootstrap extends Component {
       terminalRows: this.walkTerminalRows(),
       coresText: this.walkCoresText(),
       patrolText: this.walkPatrolText(),
-      objectivesText: this.st('收集能量核心 · 按序完成巡检 · 终端办理业务', 'Collect cores · Run the patrol · Use terminals'),
+      objectivesText: this.stationWalk.freightStage === 'ready'
+        ? this.st('易碎件 · 左后货架旁松杆装货', 'Fragile cargo · Stop at the rear port rack')
+        : this.stationWalk.freightStage === 'carrying'
+        ? this.st('勿加速 · 右侧改装台旁松杆卸货', 'No boost · Stop at the starboard refit bay')
+        : this.st('交付完成 · 可继续巡检与回收', 'Delivered · Patrol and salvage available'),
       notice: this.walkNoticeTime > 0 ? this.walkNotice : '',
     });
   }
@@ -2030,7 +2054,8 @@ export class CombatBootstrap extends Component {
       const globals = scene.globals;
       if (globals?.ambient) {
         globals.ambient.skyIllum = 26000;
-        globals.ambient.groundAlbedo = new Color(48, 60, 78, 255);
+        globals.ambient.skyColor = new Vec4(0.32, 0.42, 0.52, 1);
+        globals.ambient.groundAlbedo = new Vec4(0.17, 0.19, 0.22, 1);
       }
     } catch (error: unknown) {
       console.warn('[SpaceFight] ambient lift skipped', error);

@@ -118,7 +118,7 @@ function desktopShellHarness({
     documentElement: { async requestFullscreen() {} },
     fullscreenElement: null,
     pointerLockElement: null,
-    getElementById: element,
+    getElementById: id => id === 'FreightBench' ? null : element(id),
     querySelectorAll: () => [],
   });
   const values = new Map();
@@ -365,7 +365,8 @@ test('browser bridge remeasures hidden touch controls on first combat pointer do
     path.join(__dirname, '../SpaceFight-Cocos/assets/scripts/input/BrowserInputBridge.ts'),
     'utf8',
   );
-  assert.match(bridgeSource, /const pointerDown = \(event: PointerEvent\): void => \{\s*resize\(\);/);
+  const pointerDown = bridgeSource.slice(bridgeSource.indexOf('const pointerDown ='));
+  assert.match(pointerDown, /this\.setMode\(desiredMode, documentRef\)[\s\S]*?resize\(\);\s*const role = pointerRoleAt/);
 });
 
 test('desktop shell hides joystick for fine pointer and honors genuine touch or host override', () => {
@@ -462,12 +463,76 @@ test('desktop maps flight keys and emits F2 camera toggle once', () => {
   assert.equal(desktop.consumeCommand().cameraToggle, false);
 });
 
+test('a flight key takes over from detected touch mode but preserves an explicit touch override', () => {
+  for (const override of [undefined, 'touch']) {
+    const h = browserInputHarness({ width: 1024, height: 576, coarsePointer: true,
+      finePointer: false, maxTouchPoints: 5, override });
+    assert.equal(h.router.currentMode(), 'touch');
+    h.documentRef.emit('keydown', { code: 'Escape' });
+    assert.equal(h.router.currentMode(), override || 'desktop');
+    assert.equal(h.router.consumeCommand().pause, !override);
+    h.detach();
+  }
+});
+
 test('desktop return command is held on R and releases immediately', () => {
   const desktop = new input.DesktopFlightInput({ sensitivity: 1 });
   desktop.handleKeyDown({ code: 'KeyR' });
   assert.equal(desktop.consumeCommand().returnRequested, true);
   desktop.handleKeyUp({ code: 'KeyR' });
   assert.equal(desktop.consumeCommand().returnRequested, false);
+});
+
+test('a primary tap between two frames fires once, and losing focus discards it', () => {
+  const desktop = new input.DesktopFlightInput();
+  desktop.handleKeyDown({ code: 'Space' });
+  desktop.handleKeyUp({ code: 'Space' });
+  assert.equal(desktop.consumeCommand().primaryFire, true);
+  assert.equal(desktop.consumeCommand().primaryFire, false);
+  desktop.handleMouseButton(0, true);
+  desktop.handleMouseButton(0, false);
+  desktop.releaseAll();
+  assert.equal(desktop.consumeCommand().primaryFire, false);
+});
+
+test('right click between frames fires once unless pointer lock was lost', () => {
+  const desktop = new input.DesktopFlightInput();
+  const tap = () => { desktop.handleMouseButton(2, true); desktop.handleMouseButton(2, false); };
+  tap();
+  assert.equal(desktop.consumeCommand().secondaryFire, true);
+  assert.equal(desktop.consumeCommand().secondaryFire, false);
+  tap();
+  desktop.handlePointerLockChange(false);
+  assert.equal(desktop.consumeCommand().secondaryFire, false);
+});
+
+test('web flight sees capture-phase keys even if the canvas stops the bubble phase', () => {
+  const desktop = new input.DesktopFlightInput();
+  const listeners = new Map();
+  const documentRef = fakeEventTarget({
+    pointerLockElement: null,
+    addEventListener(type, handler, capture) {
+      if (capture === true) listeners.set(type, handler);
+    },
+    removeEventListener(type, handler, capture) {
+      if (capture === true && listeners.get(type) === handler) listeners.delete(type);
+    },
+  });
+  const detach = desktop.attach(fakeEventTarget(), documentRef);
+  const press = (type, code, target) => listeners.get(type)({ code, target, preventDefault() {} });
+  press('keydown', 'KeyW');
+  assert.equal(desktop.consumeCommand().throttle, 1);
+  press('keyup', 'KeyW');
+  press('keydown', 'KeyR');
+  press('keyup', 'KeyR');
+  const command = desktop.consumeCommand();
+  assert.equal(command.throttle, 0);
+  assert.equal(command.returnRequested, true);
+  assert.equal(desktop.consumeCommand().returnRequested, false);
+  press('keydown', 'KeyW', { closest: () => ({}) });
+  assert.equal(desktop.consumeCommand().throttle, 0);
+  detach();
+  assert.ok(!listeners.has('keydown'));
 });
 
 test('touch movement uses a fixed left stick instead of recentering on touch', () => {
@@ -765,6 +830,16 @@ test('touch camera and pause actions are emitted through the shared command', ()
   assert.equal(command.pause, true);
   touch.endPointer(7);
   touch.endPointer(8);
+});
+
+test('touch camera is a single press even when held, and consecutive taps both arrive', () => {
+  const touch = new input.TouchFlightInput({width:844,height:390});
+  touch.beginAction(7, 'cameraToggle');
+  assert.equal(touch.consumeCommand().cameraToggle,true);
+  assert.equal(touch.consumeCommand().cameraToggle,false);
+  touch.endPointer(7);
+  touch.beginAction(7, 'cameraToggle');
+  assert.equal(touch.consumeCommand().cameraToggle,true);
 });
 
 test('short taps survive a slow frame once, and input reset clears queued taps', () => {

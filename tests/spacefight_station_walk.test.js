@@ -14,6 +14,7 @@ const compiledCoreRoot = process.env.SPACEFIGHT_COCOS_COMPILED_CORE;
 assert.ok(compiledCoreRoot, 'Run this suite through npm run test:simulation');
 const {
   StationWalkSystem,
+  orbitDrive, walkHeading,
   STATION_WALK_BOUNDS,
   STATION_WALK_START,
   STATION_WALK_TERMINALS,
@@ -24,6 +25,26 @@ const {
 function command(overrides = {}) {
   return { throttle: 0, strafe: 0, primaryFire: false, boost: false, ...overrides };
 }
+
+test('turning right then driving forward follows the bow; reversing backs away', () => {
+  const drive = orbitDrive(Math.PI / 2, .5);
+  assert.ok(Math.abs(drive.throttle) < 1e-8);
+  assert.equal(drive.strafe, .5);
+  assert.equal(orbitDrive(Math.PI / 2, -1).strafe, -1);
+  assert.deepEqual(walkHeading(.1, 0), walkHeading(1, 0));
+});
+
+test('15 and 60 fps cover the same distance, without teleporting after a stall', () => {
+  const walk = fps => {
+    const w = new StationWalkSystem();
+    for(let i = 0; i < fps; i++) w.step(command({throttle:.25}), 1/fps);
+    return w.position().z;
+  };
+  assert.ok(Math.abs(walk(15)-walk(60)) < 1e-8);
+  const w = new StationWalkSystem(), start = w.position();
+  w.step(command({throttle:1}), 8);
+  assert.ok(start.z - w.position().z < .55);
+});
 
 test('起点在机库入口，落在可行走范围内', () => {
   const walk = new StationWalkSystem();
@@ -222,6 +243,19 @@ function flyTo(walk, target, resultSink) {
   }
   return false;
 }
+
+test('易碎件停稳装卸，加速脱钩可重试，交货后不重复结算', () => {
+  const walk = new StationWalkSystem();
+  const stop = () => Array.from({length: 12}, () => walk.step(command(), .1).freight).filter(Boolean);
+  assert.deepEqual(stop(), []);
+  assert.ok(flyTo(walk, {x:-2.7,z:-2.95}));
+  assert.deepEqual(stop(), ['loaded']);
+  assert.equal(walk.step(command({boost:true}), .1).freight, 'lost');
+  assert.deepEqual(stop(), ['loaded']);
+  assert.ok(flyTo(walk, {x:2.25,z:1.3}));
+  assert.deepEqual(stop(), ['delivered']);
+  assert.deepEqual(stop(), []);
+});
 
 test('巡检信标必须按 1→2→3 顺序激活', () => {
   const walk = new StationWalkSystem();

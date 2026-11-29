@@ -337,6 +337,36 @@ test('clamps a long render delta to the combat catch-up limit', async () => {
   assertNear(snapshot.player.position.z, 8 - expected, 1e-6);
 });
 
+test('a 120 Hz tap between physics ticks fires on the next tick, never after a pause', () => {
+  const sim = createSimulation(core.CombatSimulation);
+  const half = 1 / 120;
+  assert.equal(sim.step({ primaryFire: true, secondaryFire: true }, half).projectiles.length, 0);
+  assert.equal(sim.step({}, half).projectiles.length, 2);
+  const interrupted = createSimulation(core.CombatSimulation);
+  interrupted.step({ primaryFire: true }, half);
+  interrupted.step({ pause: true }, half);
+  interrupted.step({}, half);
+  assert.equal(interrupted.step({ pause: true }, half).projectiles.length, 0);
+});
+
+test('one primary tap produces one shot across common render rates', () => {
+  for (const hz of [30, 60, 90, 120, 144]) {
+    const sim = createSimulation(core.CombatSimulation);
+    let shots = 0;
+    for (let i = 0; i < hz; i++) {
+      const frame = sim.step({ primaryFire: i === 0 }, 1 / hz);
+      shots += frame.combatEvents.filter(e => e.type === 'weapon-fired' && e.source === 'player').length;
+    }
+    assert.equal(shots, 1, hz + ' Hz');
+  }
+});
+
+test('distinct camera presses on adjacent frames switch there and back', () => {
+  const sim = createSimulation(core.CombatSimulation);
+  assert.equal(sim.step({cameraToggle:true}, 1/60).cameraMode, 'cockpit');
+  assert.equal(sim.step({cameraToggle:true}, 1/60).cameraMode, 'chase');
+});
+
 test('gates primary and secondary fire by their independent cooldowns', async () => {
   const { CombatSimulation } = core;
   const simulation = createSimulation(CombatSimulation);
@@ -1477,7 +1507,8 @@ test('R-7 cargo can be flown to, collected and settled on return', () => {
     state = simulation.step({ throttle: z / range, strafe: x / range }, 1 / 60);
   }
   assert.ok(state.cargo.items.some(item => item.id === cacheId + '-cargo'));
-  assert.ok(simulation.serviceAtOutpost().navigation.securedCargoValue >= 55);
+  const returned = simulation.serviceAtOutpost();
+  assert.equal(returned.navigation.securedCargoValue, 90);
 });
 
 test('guard: weapon swap is ignored while paused', () => {

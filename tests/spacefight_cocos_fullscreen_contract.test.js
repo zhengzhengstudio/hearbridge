@@ -69,7 +69,11 @@ for (const platform of ['web-desktop', 'web-mobile']) {
     assert.match(shell, /input-debug/);
     assert.match(shell, /spacefight:input-debug/);
     assert.match(shell, /data-paused="true"\]\[data-mission="active"\]\s+#PauseOverlay/);
-    assert.match(shell, /dataset\.mission\s*=\s*'active'[\s\S]*dataset\.paused\s*=\s*'false'/);
+    assert.match(shell, /async function enterCombat\(\)[\s\S]*?dataset\.playing\s*=\s*'true'\s*;\s*document\.body\.dataset\.paused\s*=\s*'false'/);
+    const fullscreenChange = shell.match(/document\.addEventListener\('fullscreenchange', \(\) => \{([\s\S]*?)\n  \}\);/)?.[1];
+    assert.ok(fullscreenChange);
+    assert.match(fullscreenChange, /spacefight:pause/);
+    assert.doesNotMatch(fullscreenChange, /dataset\.playing\s*=\s*'false'/);
     assert.match(template, /data-engine-ready="false"/);
     assert.match(template, /id="LaunchButton"[^>]*disabled/);
     assert.match(shell, /spacefight:engine-ready/);
@@ -77,7 +81,7 @@ for (const platform of ['web-desktop', 'web-mobile']) {
     assert.match(shell, /window\.setTimeout\(markEngineSlow,\s*18000\)/);
     assert.match(shell, /window\.setTimeout\(markEngineFailed,\s*120000\)/);
     assert.doesNotMatch(shell, /window\.setTimeout\(markEngineFailed,\s*18000\)/);
-    assert.match(shell, /dataset\.playing\s*=\s*'true'[\s\S]*requestFlightSurface\(\)/);
+    assert.match(shell, /dataset\.playing\s*=\s*'true'[\s\S]*?requestFlightSurface\(true\)/);
     assert.match(shell, /window\.location\.reload\(\)/);
     if (platform === 'web-desktop') {
       assert.doesNotMatch(shell, /navigator\.maxTouchPoints/);

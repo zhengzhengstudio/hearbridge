@@ -27,6 +27,8 @@ export class GameAudio {
   private lastEventId = 0;
   private previousPickups = 0;
   private returning = false;
+  private lastImpactTick = -Infinity;
+  private lastConfirmTick = -Infinity;
 
   constructor(parent: Node) {
     const effects = new Node('GameAudioEffects');
@@ -56,7 +58,7 @@ export class GameAudio {
     for (const event of snapshot.combatEvents) {
       if (event.id <= this.lastEventId) continue;
       this.lastEventId = event.id;
-      this.playEvent(event);
+      this.playEvent(event, snapshot.tick);
     }
     if (snapshot.player.pickupsCollected > this.previousPickups) this.play('pickup', 0.68);
     this.previousPickups = snapshot.player.pickupsCollected;
@@ -74,15 +76,21 @@ export class GameAudio {
     this.source.stop();
   }
 
-  private playEvent(event: CombatEvent): void {
+  private playEvent(event: CombatEvent, tick: number): void {
     if (event.type === 'weapon-fired' && event.source === 'player') {
       this.play(event.weapon === 'missile' || event.weapon === 'torpedo' ? 'missile-launch' : 'pulse-shot', 0.54);
     } else if (event.type === 'hit' && event.source === 'player') {
-      this.play('hit-confirm', event.lethal ? 0.82 : 0.5);
+      if (!event.lethal && tick - this.lastConfirmTick >= 5) {
+        this.play('hit-confirm', 0.34);
+        this.lastConfirmTick = tick;
+      }
     } else if (event.type === 'destroyed') {
       this.play('destroyed', event.source === 'player' ? 0.75 : 0.42);
     } else if (event.type === 'player-hit' || event.type === 'shield-break') {
-      this.play('player-hit', event.type === 'shield-break' ? 0.82 : 0.48);
+      if (tick - this.lastImpactTick >= 9) {
+        this.play('player-hit', event.type === 'shield-break' ? 0.48 : 0.34);
+        this.lastImpactTick = tick;
+      }
     }
   }
 

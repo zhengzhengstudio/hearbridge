@@ -30,6 +30,12 @@ function template(name, file) {
 
 const SHELLS = ['web-desktop', 'web-mobile'];
 
+test('Android 启动插画已下载到安装包使用的资源目录', () => {
+  const art = fs.readFileSync(path.join(cocosRoot,
+    'native/engine/android/app/res/drawable-nodpi/spacefight_launcher_keyart.png'));
+  assert.equal(art.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+});
+
 test('前哨停靠清理货箱不依赖 Cocos 编译器展开 Map', () => {
   const loot = script('game/LootPresenter.ts');
   assert.match(loot, /this\.nodes\.forEach\(\(node, id\) => \{/);
@@ -289,4 +295,35 @@ test('Android 导出脚本隔离预编译 libcocos.so，避免 mergeReleaseNativ
   const gradle = read('native/engine/android/app/build.gradle');
   assert.match(gradle, /jniLibs\.srcDirs "\.\.\/libs"/,
     '若模板不再把 ../libs 当 jniLibs，此隔离逻辑可评估移除');
+});
+
+test('0.13.49：精细空间站 GLB 在所有站点显示，不再只限出生点 chunk', () => {
+  const world = script('game/WorldStreamer.ts');
+  // GLB 加载完成必须遍历所有已激活 chunk 补挂，旧版只刷 (0,0) 导致站外全是青色占位几何。
+  assert.match(world, /for \(const chunk of this\.activeChunks\.values\(\)\)/,
+    'GLB 加载完成未遍历所有激活 chunk');
+  assert.match(world, /if \(chunk\.station\.active\) \{\s*this\.updateOutpostExterior/,
+    'GLB 加载完成未对已激活站点补挂外观');
+  // 显隐不再用 isApproach 限制 GLB；只有舱内态的主前哨才隐藏外壳。
+  assert.match(world, /visual\.active = !shellHiddenForInterior/,
+    'GLB 仍被 isApproach 限制在出生点');
+  assert.match(world, /const shellHiddenForInterior = isApproach && this\.interiorMode/,
+    '缺少舱内态隐藏外壳的判定');
+  // 程序化外壳在 GLB 加载后被关掉，避免青色占位几何与精细建模叠加。
+  assert.match(world, /child\.active = false;/,
+    '程序化青色外壳未关闭');
+  // 只给真正的 stationChunk 挂 GLB，不在 25 个 chunk 上白建模型。
+  assert.match(world, /if \(stationChunk\) this\.updateOutpostExterior/,
+    '非站点 chunk 也在实例化 GLB');
+});
+
+test('0.13.49：混元精模接线必须在 WorldStreamer 里（防 0.13.42 漏提交回归）', () => {
+  const world = script('game/WorldStreamer.ts');
+  assert.match(world, /import \{ HunyuanStationProps \} from '\.\/HunyuanStationProps'/,
+    '精模类未导入');
+  assert.match(world, /this\.hunyuanProps\.load\(/, '精模未加载');
+  assert.match(world, /this\.hunyuanProps\.apply\(interiorDetail\)/,
+    '精模未应用到内景');
+  assert.match(world, /this\.hunyuanProps\.apply\(detail\)/,
+    '进站时未兜底应用精模');
 });

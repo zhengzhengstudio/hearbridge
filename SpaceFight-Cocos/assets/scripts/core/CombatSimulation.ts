@@ -622,6 +622,8 @@ export class CombatSimulation {
   /** 机型倍率。基线 interceptor 全为 1，保证默认装配的确定性数值不变。 */
   private readonly shipDefinition: PlayerShipDefinition;
   private accumulator = 0;
+  private queuedPrimary = false;
+  private queuedSecondary = false;
   private tick = 0;
   private elapsed = 0;
   private nextProjectileId = 1;
@@ -629,7 +631,6 @@ export class CombatSimulation {
   private kills = 0;
   private paused = false;
   private pauseHeld = false;
-  private cameraHeld = false;
   /** 主副武器互换的按下一拍状态（边沿触发，长按不反复切换） */
   private swapHeld = false;
   /** 是否已互换主副武器：true 时主开火键打副武器、副开火键打主武器 */
@@ -1105,6 +1106,7 @@ export class CombatSimulation {
     }
     this.updateToggles(command);
     if (this.paused) {
+      this.queuedPrimary = this.queuedSecondary = false;
       return this.snapshot();
     }
 
@@ -1117,9 +1119,14 @@ export class CombatSimulation {
       finiteNumber(delta, 0),
     ));
     this.accumulator += safeDelta;
+    this.queuedPrimary ||= command.primaryFire;
+    this.queuedSecondary ||= command.secondaryFire;
     while (this.accumulator + 0.000000001 >= FLIGHT_TUNING.fixedStep) {
       this.accumulator -= FLIGHT_TUNING.fixedStep;
-      this.simulateFixedStep(fixedCommand);
+      this.simulateFixedStep((this.queuedPrimary && !command.primaryFire) || (this.queuedSecondary && !command.secondaryFire)
+        ? { ...fixedCommand, primaryFire: this.queuedPrimary || command.primaryFire, secondaryFire: this.queuedSecondary || command.secondaryFire }
+        : fixedCommand);
+      this.queuedPrimary = this.queuedSecondary = false;
     }
     return this.snapshot();
   }
@@ -1147,13 +1154,12 @@ export class CombatSimulation {
     // 否则暂停时也会偷偷改状态并派发 weapons-swapped 事件。
     if (this.paused) {
       this.pauseHeld = command.pause;
-      this.cameraHeld = command.cameraToggle;
       this.swapHeld = command.swapWeapons;
       // 暂停期间也要维护技能键 held 位：否则暂停时按住 F、恢复后会误触发一次。
       this.deviceHeld = command.deviceAbility;
       return;
     }
-    if (command.cameraToggle && !this.cameraHeld) {
+    if (command.cameraToggle) {
       this.cameraMode = this.cameraMode === 'chase' ? 'cockpit' : 'chase';
     }
     // 主副武器互换：边沿触发，按一次切换一次，长按不会反复切换。
@@ -1167,7 +1173,6 @@ export class CombatSimulation {
       });
     }
     this.pauseHeld = command.pause;
-    this.cameraHeld = command.cameraToggle;
     this.swapHeld = command.swapWeapons;
   }
 
@@ -2892,6 +2897,7 @@ export class CombatSimulation {
    * 不能依赖 step() 的 pause 按键边沿（那会让「继续战斗」永远消费不到）。
    */
   public setPaused(paused: boolean): CombatSnapshot {
+    if (paused) this.queuedPrimary = this.queuedSecondary = false;
     this.paused = paused;
     this.pauseHeld = false;
     return this.snapshot();
@@ -2902,6 +2908,7 @@ export class CombatSimulation {
     if (this.docked) return this.snapshot();
     this.combatEvents = [];
     this.docked = true;
+    this.queuedPrimary = this.queuedSecondary = false;
     // 保留战斗损耗：三量不再写回 max，回满改为站内主动购买服务（serviceStation）。
     // 只清弹幕/冷却/连击/升级/速度等临时战斗状态。
     this.projectiles = [];
@@ -2989,7 +2996,6 @@ export class CombatSimulation {
     this.failed = false;
     this.paused = false;
     this.pauseHeld = false;
-    this.cameraHeld = false;
     this.swapHeld = false;
     this.weaponsSwapped = false;
     this.comboCount = 0;

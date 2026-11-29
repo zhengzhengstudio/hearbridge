@@ -13,6 +13,7 @@ export interface FlightCommand extends FlightLookCommand {
   swapWeapons: boolean;
   /** 战术设备主动技能（边沿触发；桌面 F / 手柄 RB / 触屏技能键）。 */
   deviceAbility: boolean;
+  /** One press pulse, already edge-detected by the input adapter. */
   cameraToggle: boolean;
   pause: boolean;
   returnRequested: boolean;

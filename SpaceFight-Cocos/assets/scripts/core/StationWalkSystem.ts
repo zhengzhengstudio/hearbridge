@@ -62,6 +62,7 @@ export interface WalkPatrolProgress {
 }
 
 export interface WalkStepResult {
+  freight: 'loaded' | 'lost' | 'delivered' | null;
   readonly x: number;
   readonly z: number;
   /** 当前半径内最近的终端（没有则 null）。 */
@@ -126,11 +127,28 @@ const CORE_PICKUP_RADIUS = 1.05;
 /** 交互后的闩锁，防止面板关闭瞬间同一次长按连开两次。 */
 const INTERACT_LOCK_SECONDS = 0.45;
 
+export function walkFrameTime(seconds: number): number {
+  return clamp(Number.isFinite(seconds) ? seconds : 0, 0, 0.1);
+}
+
+export function walkHeading(x: number, z: number): { x: number; z: number } {
+  const length = Math.hypot(x, z);
+  return length > 0 ? { x: x / length, z: z / length } : { x: 0, z: -1 };
+}
+
+export function orbitDrive(yaw: number, forward: number) {
+  const x = Math.sin(yaw);
+  const z = -Math.cos(yaw);
+  return { x, z, strafe: x * forward, throttle: -z * forward };
+}
+
 function clamp(value: number, low: number, high: number): number {
   return value < low ? low : value > high ? high : value;
 }
 
 export class StationWalkSystem {
+  freightStage: 'ready' | 'carrying' | 'done' = 'ready';
+  private freightHold = 0;
   private x = STATION_WALK_START.x;
   private z = STATION_WALK_START.z;
   private prevFire = false;
@@ -144,6 +162,8 @@ export class StationWalkSystem {
 
   /** 每次进站重新落到机库入口，清掉按键闩锁，并重置本趟核心收集与巡检。 */
   reset(): void {
+    this.freightStage = 'ready';
+    this.freightHold = 0;
     this.x = STATION_WALK_START.x;
     this.z = STATION_WALK_START.z;
     this.prevFire = false;
@@ -196,7 +216,7 @@ export class StationWalkSystem {
 
   step(command: WalkCommand, deltaTime: number): WalkStepResult {
     // 单帧上限：卡顿/切后台回来时不要让飞船瞬移穿墙。
-    const dt = clamp(Number.isFinite(deltaTime) ? deltaTime : 0, 0, 0.05);
+    const dt = walkFrameTime(deltaTime);
     if (this.interactLock > 0) this.interactLock = Math.max(0, this.interactLock - dt);
 
     let moveX = clamp(Number(command.strafe) || 0, -1, 1);
@@ -269,13 +289,29 @@ export class StationWalkSystem {
     }
 
     const near = this.nearest();
+    let freight: WalkStepResult['freight'] = null;
+    if (this.freightStage === 'carrying' && command.boost) {
+      freight = 'lost';
+      this.freightStage = 'ready';
+      this.freightHold = 0;
+    } else {
+      const loading = this.freightStage === 'ready';
+      const atBay = Math.hypot(this.x - (loading ? -2.7 : 2.25), this.z - (loading ? -2.95 : 1.3)) < 0.95;
+      this.freightHold = this.freightStage !== 'done' && atBay && magnitude < .1 && !command.boost
+        ? this.freightHold + dt : 0;
+      if (this.freightHold >= .6) {
+        freight = loading ? 'loaded' : 'delivered';
+        this.freightStage = loading ? 'carrying' : 'done';
+        this.freightHold = 0;
+      }
+    }
     let interact: WalkTarget | null = null;
     if (risingEdge && near && this.interactLock <= 0) {
       interact = near.id;
       this.interactLock = INTERACT_LOCK_SECONDS;
     }
     return {
-      x: this.x, z: this.z, near, interact, moved, collected, bonus,
+      x: this.x, z: this.z, near, interact, moved, collected, bonus, freight,
       patrolNode, patrolComplete, patrolTimeout,
     };
   }

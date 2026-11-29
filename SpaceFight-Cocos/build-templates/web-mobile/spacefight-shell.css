@@ -1743,3 +1743,10 @@ body[data-outpost-open="true"] #OutpostPanel { display: grid; }
   pointer-events: none;
   white-space: pre-wrap;
 }
+.freight-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-bottom:8px}
+.freight-grid button {display:grid;grid-template-columns:28px 1fr auto;align-items:center;gap:4px;min-height:38px;background:#101d25;color:#e3edf1;border:1px solid #405461;text-align:left}
+.freight-grid img {width:28px;height:28px;object-fit:cover}
+.freight-grid b {font-size:11px}
+.freight-grid [data-side="1"] {border-color:#56c9cf}
+.freight-grid [data-side="2"] {border-color:#efb95b}
+#FreightBench output {display:inline-block;font-variant-numeric:tabular-nums}

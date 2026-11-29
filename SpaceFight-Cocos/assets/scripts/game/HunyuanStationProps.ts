@@ -59,7 +59,8 @@ type LoadedProp = { placement: Placement; prefab: Prefab };
 
 export class HunyuanStationProps {
   private readonly loaded = new Map<string, Prefab>();
-  private applied = false;
+  private readonly applied = new WeakSet<Node>();
+  private ready = false;
   private disabled = false;
 
   /** ?hy=0 调试：完全禁用混元增强（保留原程序化建模）。 */
@@ -74,6 +75,7 @@ export class HunyuanStationProps {
     let index = 0;
     const next = (): void => {
       if (index >= paths.length) {
+        this.ready = true;
         onDone?.();
         return;
       }
@@ -97,15 +99,15 @@ export class HunyuanStationProps {
    * @param detail InteriorDetail 节点（坐标与 StationWalkSystem 一致）
    */
   public apply(detail: Node): void {
-    if (this.applied || !detail || !detail.isValid) return;
+    if (!this.ready || !detail || !detail.isValid || this.applied.has(detail)) return;
     // 至少要有一个 prefab 加载成功才应用，避免「加载未完成 → 空 apply → 永久跳过」的竞态。
     if (this.loaded.size === 0) return;
-    this.applied = true;
+    this.applied.add(detail);
 
     // 终端台：4 个可交互终端（undock 用机库门表现，跳过）
     for (const terminal of STATION_WALK_TERMINALS) {
-      if (terminal.id === 'undock') continue;
-      this.place(detail, TERMINAL_PROP, new Vec3(terminal.x, -1.25, terminal.z), `HY.Terminal.${terminal.id}`);
+      if (terminal.id === 'undock' || terminal.id === 'mechanic') continue;
+      if (!this.place(detail, TERMINAL_PROP, new Vec3(terminal.x, -1.25, terminal.z), `HY.Terminal.${terminal.id}`)) continue;
       // 隐藏该终端的程序化底座/屏幕/光柱/光圈
       this.hide(detail, `TerminalBase.${terminal.id}`);
       this.hide(detail, `TerminalScreen.${terminal.id}`);
@@ -115,28 +117,26 @@ export class HunyuanStationProps {
 
     // 机务 R-7 机器人
     const robot = PROPS[1];
-    this.place(detail, robot, new Vec3(0, -1.1, -1.1), 'HY.MechanicR7');
-    this.hide(detail, 'MechanicR7.Torso');
-    this.hide(detail, 'MechanicR7.Head');
-    this.hide(detail, 'MechanicR7.Visor');
+    if (this.place(detail, robot, new Vec3(0, -1.1, -1.1), 'HY.MechanicR7')) {
+      for (const part of ['Torso', 'Head', 'Visor']) this.hide(detail, 'MechanicR7.' + part);
+    }
 
     // 货箱 ×6：两侧各 3 个，替代程序化 CargoCrate
     const crates = PROPS[2];
     for (const side of [-1, 1]) {
       for (let index = 0; index < 3; index += 1) {
         const x = side * 2.75;
-        const z = -2.45 + index * 1.3;
-        this.place(detail, crates, new Vec3(x, -1.35, z), `HY.Cargo.${side}.${index}`);
+        const z = -3.1 + index * 0.85;
+        if (!this.place(detail, crates, new Vec3(x, -1.35, z), `HY.Cargo.${side}.${index}`)) continue;
         this.hide(detail, `CargoCrate.${side < 0 ? 'Port' : 'Starboard'}.${index + 1}`);
       }
     }
 
     // 机库气闸门：放在右后方侧壁 x=3.0/z=3.6，缩小后作为离港出口装饰，绝不挡相机中轴。
     const gate = PROPS[3];
-    this.place(detail, gate, new Vec3(3.0, -0.5, 3.6), 'HY.HangarGate', [-90, -28, 0]);
-    this.hide(detail, 'HangarGate.Left');
-    this.hide(detail, 'HangarGate.Right');
-    this.hide(detail, 'HangarGate.Header');
+    if (this.place(detail, gate, new Vec3(0, -1.48, 3.95), 'HY.HangarGate', [-90, 0, 0])) {
+      for (const part of ['Left', 'Right', 'Header']) this.hide(detail, 'HangarGate.' + part);
+    }
 
     // 玩家战斗机：悬停在舱内中后段上空，作为「船能开进站」的视觉主体。
     const fighter = PROPS[4];
@@ -166,9 +166,9 @@ export class HunyuanStationProps {
     anchor: Vec3,
     name: string,
     overrideEuler?: readonly [number, number, number],
-  ): void {
+  ): boolean {
     const prefab = this.loaded.get(spec.prefab);
-    if (!prefab) return; // 没加载成功 → 程序化节点保持可见（fallback）
+    if (!prefab) return false;
 
     const wrapper = new Node(name);
     wrapper.setParent(parent);
@@ -184,5 +184,6 @@ export class HunyuanStationProps {
     model.setScale(scale, scale, scale);
     // 混元模型几何中心基本在原点，Z 方向有轻微偏移；旋转后补偿一点，避免整体沉入地板。
     model.setPosition(0, 0, 0);
+    return true;
   }
 }

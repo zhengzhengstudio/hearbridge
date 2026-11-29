@@ -728,6 +728,44 @@
   });
   syncSettingsUi();
 
+(() => {
+  const panel = document.getElementById('FreightBench');
+  if (!panel) return;
+  const goods = ['能量电池', '维修包', '护盾包', '装备箱', '合金', '数据核心'];
+  const orders = [[2,3,4,5,6,7], [3,4,5,6,8,9], [1,3,4,6,7,9]];
+  const targets = [7, 9, 10];
+  let order = 0, slots = Array(6).fill(0), shipped = false;
+  const bins = ['待装', '左舱', '右舱'];
+  const crates = [...panel.querySelectorAll('[data-crate]')];
+  const submit = panel.querySelector('[data-dispatch]');
+  const status = panel.querySelector('output');
+  function render() {
+    const weights = orders[order], target = targets[order];
+    const sum = side => slots.reduce((total, s, i) => total + (s === side ? weights[i] : 0), 0);
+    const left = sum(1), right = sum(2);
+    panel.querySelector('h3').textContent = '货运配平 · ' + ['前哨补给','机库抢修','深空接驳'][order];
+    crates.forEach((b,i) => {
+      b.querySelector('span').textContent = goods[i] + ' · ' + weights[i] + 't';
+      b.querySelector('b').textContent = bins[slots[i]];
+      b.dataset.side = slots[i]; b.disabled = shipped;
+    });
+    status.textContent = shipped ? '已放行 · 货单完成' : '左舱 ' + left + ' / ' + target + 't　右舱 ' + right + ' / ' + target + 't';
+    submit.disabled = !shipped && (left !== target || right !== target);
+    submit.textContent = shipped ? '接下一单' : '确认放行';
+  }
+  crates.forEach((b,i) => b.addEventListener('click', () => {
+    if (!shipped) slots[i] = (slots[i]+1)%3;
+    render();
+  }));
+  submit.addEventListener('click', () => {
+    if (submit.disabled) return;
+    if (shipped) { order = (order+1)%orders.length; slots.fill(0); shipped = false; }
+    else shipped = true;
+    render();
+  });
+  render();
+})();
+
   // 输入调试读数：游戏侧（InputRouter）在 body[data-input-debug="true"] 时派发
   // spacefight:input-debug；壳里没有接收端就等于网页版看不到任何输入反馈。
   const inputDebugEl = document.getElementById('InputDebug');
