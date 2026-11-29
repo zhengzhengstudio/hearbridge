@@ -423,6 +423,9 @@ export class NativeCombatHud implements NativeInputFeedback {
   private keybindDragArea: Node | null = null;
   private keybindDragFrame: Graphics | null = null;
   private readonly keybindDragDots = new Map<TouchControlId, Node>();
+  /** 当前正在拖动的圆点：MOVE/END 统一由大号拖拽区接收，避免小圆点移走后丢失触点。 */
+  private activeDragId: TouchControlId | null = null;
+  private keybindScaleButton: Node | null = null;
   private keybindDragWidth = 320;
   private keybindDragHeight = 180;
   private pendingKeyAction: GameAction | null = null;
@@ -2254,6 +2257,32 @@ export class NativeCombatHud implements NativeInputFeedback {
     this.commitInputSettings();
   }
 
+  /** 键位页的「按键大小」：复用 controlScale，立刻回显 + 延后提交，避免同步 detach 吞掉点击。 */
+  private cycleKeybindScale(): void {
+    const values = [0.85, 1, 1.15, 1.3];
+    const current = values.findIndex((value) => Math.abs(value - this.inputSettings.controlScale) < 0.05);
+    this.inputSettings.controlScale = values[(current + 1) % values.length];
+    this.controlScale = this.inputSettings.controlScale;
+    if (this.keybindScaleButton) {
+      this.setButtonText(this.keybindScaleButton,
+        `按键大小 ${Math.round(this.inputSettings.controlScale * 100)}%`);
+    }
+    this.refreshKeybindDragDots();
+    this.deferCommitInputSettings();
+  }
+
+  /**
+   * 输入设置的提交走微任务：commitInputSettings 会 detach/attach 整个输入系统，
+   * 在按键的 TOUCH_END 派发里同步重建会和 Cocos 事件分发撞车（表现为复位按钮点了没反应）。
+   * applyKeyCapture 已用这一模式，复位按钮此前漏掉，这里统一补齐。
+   */
+  private deferCommitInputSettings(): void {
+    void Promise.resolve().then(() => {
+      if (this.destroyed) return;
+      this.commitInputSettings();
+    });
+  }
+
   private commitInputSettings(): void {
     this.leftHanded = this.inputSettings.leftHanded;
     this.controlScale = this.inputSettings.controlScale;
@@ -2320,6 +2349,7 @@ export class NativeCombatHud implements NativeInputFeedback {
 
   private closeSettingsDetail(): void {
     this.pendingKeyAction = null;
+    this.activeDragId = null;
     this.updateKeybindLabels();
     this.activateOnly('home');
     this.setCombatChromeVisible(false);
@@ -2349,12 +2379,21 @@ export class NativeCombatHud implements NativeInputFeedback {
     this.keybindDragArea = this.createNode('NativeKeybindDragArea', panel);
     this.keybindDragFrame = attachGraphics(this.createNode('NativeKeybindDragFrame', this.keybindDragArea));
     const caption = this.createLabel('NativeKeybindDragCaption', 11, HUD_CYAN, panel);
-    caption.string = '触屏按键位置 · 拖动圆点后松手保存';
+    caption.string = '触屏按键位置 · 点选圆点拖动，松手保存';
     caption.horizontalAlign = HorizontalTextAlignment.LEFT;
     for (const id of TOUCH_DOT_IDS) this.createKeybindDragDot(id, this.keybindDragArea);
+    // TOUCH_MOVE/END 挂在大拖拽区上：圆点只有几十像素，手指一旦划出圆点，
+    // 事件就派发给父节点而不是圆点，旧版监听在圆点上导致「选中后拖不动/松手不保存」。
+    this.keybindDragArea.on(Node.EventType.TOUCH_MOVE, (event: EventTouch) => this.onKeybindDragMove(event));
+    this.keybindDragArea.on(Node.EventType.TOUCH_END, () => this.finishKeybindDrag());
+    this.keybindDragArea.on(Node.EventType.TOUCH_CANCEL, () => this.finishKeybindDrag());
 
     this.createPanelButton('KeybindResetKeys', '恢复默认键位', () => this.resetKeybindings(), panel);
     this.createPanelButton('KeybindResetLayout', '重置按键位置', () => this.resetTouchLayout(), panel);
+    // 预览缩放：循环按键大小（controlScale），拖动热区与真机按键同步变大，便于手指点选。
+    this.keybindScaleButton = this.createPanelButton(
+      'KeybindScale', '按键大小', () => this.cycleKeybindScale(), panel,
+    );
     this.createPanelButton('KeybindBack', '返回设置', () => this.closeSettingsDetail(), panel, 'primary');
     this.updateKeybindLabels();
     panel.active = false;
@@ -2362,47 +2401,51 @@ export class NativeCombatHud implements NativeInputFeedback {
 
   private createKeybindDragDot(id: TouchControlId, parent: Node): void {
     const node = this.createNode(`KeybindDot.${id}`, parent);
-    node.getComponent(UITransform)?.setContentSize(30, 30);
+    // 热区从 30x30 放大到 52x52：真机手指约 40~60 像素，30 像素的点几乎点不中。
+    node.getComponent(UITransform)?.setContentSize(52, 52);
     const graphics = attachGraphics(node);
     this.drawKeybindDot(graphics, false);
-    const label = this.createLabel('Label', 9, HUD_WHITE, node);
+    const label = this.createLabel('Label', 10, HUD_WHITE, node);
     label.string = TOUCH_DOT_LABELS[id] || id;
-    label.node.setPosition(0, -18, 0);
-    label.getComponent(UITransform)?.setContentSize(60, 16);
-    let dragging = false;
-    const finish = (): void => {
-      if (!dragging) return;
-      dragging = false;
-      this.drawKeybindDot(graphics, false);
-      // 只在松手时提交：拖动过程中重建整个输入系统会把触点打断。
-      this.commitInputSettings();
-    };
+    label.node.setPosition(0, -22, 0);
+    label.getComponent(UITransform)?.setContentSize(72, 18);
+    // 只负责「选中」；MOVE/END 由父级拖拽区接管。
     node.on(Node.EventType.TOUCH_START, () => {
-      dragging = true;
+      this.activeDragId = id;
       this.drawKeybindDot(graphics, true);
     });
-    node.on(Node.EventType.TOUCH_MOVE, (event: EventTouch) => {
-      if (!dragging) return;
-      const area = this.keybindDragArea?.getComponent(UITransform);
-      if (!area) return;
-      const ui = event.getUILocation();
-      const local = area.convertToNodeSpaceAR(new Vec3(ui.x, ui.y, 0));
-      // 布局坐标以左上角为原点、y 向下；UI 坐标以中心为原点、y 向上。
-      const x = local.x / this.keybindDragWidth + 0.5;
-      const y = 0.5 - local.y / this.keybindDragHeight;
-      this.inputSettings.touchOffsets = setTouchControlPosition(
-        this.inputSettings.touchOffsets, id, x, y,
-      );
-      this.refreshKeybindDragDots();
-    });
-    node.on(Node.EventType.TOUCH_END, finish);
-    node.on(Node.EventType.TOUCH_CANCEL, finish);
     this.keybindDragDots.set(id, node);
+  }
+
+  private onKeybindDragMove(event: EventTouch): void {
+    const id = this.activeDragId;
+    if (!id) return;
+    const area = this.keybindDragArea?.getComponent(UITransform);
+    if (!area) return;
+    const ui = event.getUILocation();
+    const local = area.convertToNodeSpaceAR(new Vec3(ui.x, ui.y, 0));
+    // 布局坐标以左上角为原点、y 向下；节点局部坐标以中心为原点、y 向上。
+    const x = local.x / this.keybindDragWidth + 0.5;
+    const y = 0.5 - local.y / this.keybindDragHeight;
+    this.inputSettings.touchOffsets = setTouchControlPosition(
+      this.inputSettings.touchOffsets, id, x, y,
+    );
+    this.refreshKeybindDragDots();
+  }
+
+  private finishKeybindDrag(): void {
+    const id = this.activeDragId;
+    if (!id) return;
+    this.activeDragId = null;
+    const graphics = graphicsOf(this.keybindDragDots.get(id));
+    if (graphics) this.drawKeybindDot(graphics, false);
+    // 松手后再提交：重建输入系统（detach/attach）若发生在拖动中会把触点打断。
+    this.commitInputSettings();
   }
 
   private drawKeybindDot(graphics: Graphics, active: boolean): void {
     this.safeClear(graphics);
-    const radius = active ? 12 : 10;
+    const radius = active ? 20 : 17;
     graphics.fillColor = active ? new Color(240, 168, 60, 232) : new Color(9, 30, 40, 238);
     this.safeCircle(graphics, 0, 0, radius);
     this.safeFill(graphics);
@@ -2509,14 +2552,16 @@ export class NativeCombatHud implements NativeInputFeedback {
   private resetKeybindings(): void {
     this.pendingKeyAction = null;
     this.inputSettings.keyBindings = resetKeyBindings();
-    this.commitInputSettings();
     this.updateKeybindLabels();
+    this.deferCommitInputSettings();
   }
 
   private resetTouchLayout(): void {
     this.inputSettings.touchOffsets = {};
-    this.commitInputSettings();
+    this.activeDragId = null;
+    // 先本地回显，再微任务提交：同步 detach 会吞掉这次点击，造成「复位没反应」。
     this.refreshKeybindDragDots();
+    this.deferCommitInputSettings();
   }
 
   private createRunlogPanel(): void {
@@ -2543,6 +2588,8 @@ export class NativeCombatHud implements NativeInputFeedback {
     this.runlogDetailLabel = this.createLabel('RunlogDetail', 12, HUD_WHITE, panel);
     this.runlogDetailLabel.horizontalAlign = HorizontalTextAlignment.LEFT;
     this.runlogDetailLabel.verticalAlign = VerticalTextAlignment.TOP;
+    // 长日志必须裁在自身 contentSize 内：否则 1800 字会穿透到下方「重新读取/返回设置」按钮上。
+    this.runlogDetailLabel.overflow = Label.Overflow.CLIP;
     this.createPanelButton('RunlogCopy', '复制完整日志', () => this.copySelectedRunLog(), panel, 'primary');
     this.createPanelButton('RunlogRefresh', '重新读取', () => this.loadRunLogs(), panel);
     this.createPanelButton('RunlogBack', '返回设置', () => this.closeSettingsDetail(), panel);
@@ -3459,15 +3506,24 @@ export class NativeCombatHud implements NativeInputFeedback {
     this.placeChild(panel, 'NativeKeybindHint', left + 28, top - 84, cardWidth - 56, 22);
 
     const footerY = bottom + 34;
-    const footerWidth = Math.min(150, (cardWidth - 80) / 3);
+    const footerCount = 4;
+    const footerGap = 8;
+    const footerWidth = Math.min(150, (cardWidth - 56 - footerGap * (footerCount - 1)) / footerCount);
+    const step = footerWidth + footerGap;
     const resetKeys = panel.getChildByName('KeybindResetKeys');
     const resetLayout = panel.getChildByName('KeybindResetLayout');
+    const scaleButton = panel.getChildByName('KeybindScale');
     const back = panel.getChildByName('KeybindBack');
-    resetKeys?.setPosition(-footerWidth - 10, footerY, 4);
-    resetLayout?.setPosition(0, footerY, 4);
-    back?.setPosition(footerWidth + 10, footerY, 4);
-    for (const button of [resetKeys, resetLayout, back]) {
+    resetKeys?.setPosition(-step * 1.5, footerY, 4);
+    resetLayout?.setPosition(-step * 0.5, footerY, 4);
+    scaleButton?.setPosition(step * 0.5, footerY, 4);
+    back?.setPosition(step * 1.5, footerY, 4);
+    for (const button of [resetKeys, resetLayout, scaleButton, back]) {
       if (button) this.resizePanelButton(button, footerWidth, 40, 11, HUD_CYAN);
+    }
+    if (this.keybindScaleButton) {
+      this.setButtonText(this.keybindScaleButton,
+        `按键大小 ${Math.round(this.inputSettings.controlScale * 100)}%`);
     }
 
     const contentTop = top - 104;
@@ -4981,6 +5037,11 @@ export class NativeCombatHud implements NativeInputFeedback {
     attachGraphics(node); // 背景在 layout 阶段按 coopWidth 绘制
     const textLabel = this.createLabel('TextLabel', 16, HUD_WHITE, node);
     const placeholderLabel = this.createLabel('PlaceholderLabel', 16, new Color(150, 150, 150, 255), node);
+    // 🔴 引擎 EditBox._updateLabelPosition 把 label 节点放到输入框左上角 (-w/2, h/2)，
+    // 期望 label 锚点是 (0,1)。createLabel 默认是 (0.5,0.5)，会让占位文字整体左移半个框宽，
+    // 跑出输入框左缘、压到「复制房间码」按钮上（真机截图里「输入房间码」错位就是这个）。
+    textLabel.node.getComponent(UITransform)?.setAnchorPoint(0, 1);
+    placeholderLabel.node.getComponent(UITransform)?.setAnchorPoint(0, 1);
     const editBox = node.addComponent(EditBox);
     editBox.textLabel = textLabel;
     editBox.placeholderLabel = placeholderLabel;

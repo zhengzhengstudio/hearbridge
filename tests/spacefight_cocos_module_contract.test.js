@@ -166,3 +166,22 @@ test('createCoopClientId 只产出字母数字字符', () => {
   new Function('exports', `${body}\nexports.id = createCoopClientId();`)(sandbox);
   assert.match(sandbox.id, /^p[a-z0-9]{1,15}$/);
 });
+test('原生环境不直接实例化 URLSearchParams（JSB 未定义会中断战斗初始化）', () => {
+  const query = readSource(path.join('platform', 'UrlQuery.ts'));
+  assert.match(query, /typeof Ctor !== 'function'/, 'URLSearchParams 构造器必须先做 typeof 守卫');
+  assert.match(query, /try \{[\s\S]*?readQueryParam[\s\S]*?\} catch/, '参数读取必须包 try/catch');
+
+  const boot = readSource(path.join('game', 'CombatBootstrap.ts'));
+  assert.ok(
+    !/new URLSearchParams\(/.test(boot),
+    'CombatBootstrap 不得裸调 URLSearchParams，应走 hasQueryParam',
+  );
+  assert.match(boot, /hasQueryParam\('__sfwalk'\)/, '调试钩子必须走安全读取');
+
+  const streamer = readSource(path.join('game', 'WorldStreamer.ts'));
+  assert.ok(
+    !/new URLSearchParams\(/.test(streamer),
+    'WorldStreamer 不得裸调 URLSearchParams，应走 readQueryParam',
+  );
+  assert.match(streamer, /readQueryParam\('hy'\)/, '精模开关必须走安全读取');
+});

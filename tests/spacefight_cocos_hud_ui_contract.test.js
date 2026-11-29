@@ -126,6 +126,34 @@ test('摇杆底座只保留四件套，不再叠四段弧线', () => {
   assert.match(deadzone[0], /safeCircle/, '摇杆底座仍需底盘与圆环');
 });
 
+test('运行时日志详情必须裁剪，长日志不许穿透到底部按钮', () => {
+  const source = stripComments(fs.readFileSync(HUD_PATH, 'utf8'));
+  const create = source.match(/private createRunlogPanel\(\)[^{]*\{[\s\S]*?\n  \}/);
+  assert.ok(create, '应存在 createRunlogPanel');
+  assert.match(
+    create[0],
+    /runlogDetailLabel\.overflow = Label\.Overflow\.CLIP/,
+    '详情文字必须 CLIP 裁剪，否则 1800 字会盖住「重新读取/返回设置」按钮',
+  );
+});
+
+test('联机输入框的 textLabel / placeholderLabel 锚点必须是 (0,1)', () => {
+  const source = stripComments(fs.readFileSync(HUD_PATH, 'utf8'));
+  const factory = source.match(/private createCoopJoinInput\([\s\S]*?\n  \}/);
+  assert.ok(factory, '应存在 createCoopJoinInput');
+  const body = factory[0];
+  assert.match(
+    body,
+    /textLabel\.node\.getComponent\(UITransform\)\?\.setAnchorPoint\(0, 1\)/,
+    'textLabel 锚点必须是 (0,1)，否则引擎定位到左上角后文字整体左移半个框宽',
+  );
+  assert.match(
+    body,
+    /placeholderLabel\.node\.getComponent\(UITransform\)\?\.setAnchorPoint\(0, 1\)/,
+    'placeholderLabel 锚点必须是 (0,1)，否则「输入房间码」跑出框外压到按钮',
+  );
+});
+
 test('原生暂停和失败遮罩独立于控件，返航不穿透覆盖层', () => {
   const source = stripComments(fs.readFileSync(HUD_PATH, 'utf8'));
   assert.match(source, /pauseBackdrop = attachGraphics\(this\.createNode\('NativePauseShade', this\.pausePanel\)\)/);

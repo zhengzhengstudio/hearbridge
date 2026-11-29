@@ -305,16 +305,44 @@ test('0.13.49：精细空间站 GLB 在所有站点显示，不再只限出生�
   assert.match(world, /if \(chunk\.station\.active\) \{\s*this\.updateOutpostExterior/,
     'GLB 加载完成未对已激活站点补挂外观');
   // 显隐不再用 isApproach 限制 GLB；只有舱内态的主前哨才隐藏外壳。
-  assert.match(world, /visual\.active = !shellHiddenForInterior/,
-    'GLB 仍被 isApproach 限制在出生点');
   assert.match(world, /const shellHiddenForInterior = isApproach && this\.interiorMode/,
     '缺少舱内态隐藏外壳的判定');
-  // 程序化外壳在 GLB 加载后被关掉，避免青色占位几何与精细建模叠加。
-  assert.match(world, /child\.active = false;/,
-    '程序化青色外壳未关闭');
+  assert.match(world, /visual\.active = true/,
+    'GLB 未在所有站点点亮');
+  // 0.13.50：程序化骨架保留为兜底——GLB 在远景被裁剪/加载失败时不能让站外空白。
+  assert.match(world, /if \(!this\.detailedOutpost\) \{\s*\/\/ GLB 不可用[\s\S]*?setFallback\(true\)/,
+    'GLB 不可用未恢复程序化外壳');
+  assert.match(world, /setFallback\(true\)/,
+    '程序化骨架未作为 GLB 增强层保留');
+  // 舱内态必须关掉外壳，否则 GLB 背面会包住舱室成纯色挡墙。
+  assert.match(world, /if \(shellHiddenForInterior\) \{\s*setFallback\(false\)/,
+    '舱内态未关闭程序化外壳');
   // 只给真正的 stationChunk 挂 GLB，不在 25 个 chunk 上白建模型。
   assert.match(world, /if \(stationChunk\) this\.updateOutpostExterior/,
     '非站点 chunk 也在实例化 GLB');
+});
+
+test('0.13.50：改键位可复位/可缩放/可拖动（热区与输入重建时序）', () => {
+  const hud = script('game/NativeCombatHud.ts');
+  // 复位按钮曾因同步 detach 输入系统而吞掉点击，必须走微任务延后提交。
+  assert.match(hud, /private deferCommitInputSettings\(\): void \{[\s\S]*?Promise\.resolve\(\)\.then/,
+    '缺少延后提交，复位按钮会因事件重建失效');
+  assert.match(hud, /resetTouchLayout\(\): void \{[\s\S]*?this\.deferCommitInputSettings\(\)/,
+    '重置按键位置未走延后提交');
+  assert.match(hud, /resetKeybindings\(\): void \{[\s\S]*?this\.deferCommitInputSettings\(\)/,
+    '恢复默认键位未走延后提交');
+  // 拖动监听必须在拖拽区上，不能挂在会被移走的小圆点上。
+  assert.match(hud, /this\.keybindDragArea\.on\(Node\.EventType\.TOUCH_MOVE/,
+    '拖动监听未挂在拖拽区');
+  assert.match(hud, /this\.keybindDragArea\.on\(Node\.EventType\.TOUCH_END/,
+    '松手监听未挂在拖拽区');
+  assert.ok(!/node\.on\(Node\.EventType\.TOUCH_MOVE/.test(hud),
+    '圆点仍监听 TOUCH_MOVE，移出圆点后会丢失拖动');
+  // 热区放大到 52，真机手指点得中。
+  assert.match(hud, /setContentSize\(52, 52\)/, '圆点热区仍太小');
+  // 键位页有缩放按钮。
+  assert.match(hud, /KeybindScale/, '键位页缺少按键大小缩放按钮');
+  assert.match(hud, /cycleKeybindScale\(\)/, '缩放按钮未接线');
 });
 
 test('0.13.49：混元精模接线必须在 WorldStreamer 里（防 0.13.42 漏提交回归）', () => {

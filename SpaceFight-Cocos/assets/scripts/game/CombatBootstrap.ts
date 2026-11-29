@@ -24,6 +24,7 @@ import {
 } from 'cc';
 import { AIM_CONVERGENCE_DISTANCE, computeAimRay } from '../core/AimConvergence';
 import { installNativeErrorHooks, nativeTrace } from '../platform/NativeDiagnostics';
+import { hasQueryParam } from '../platform/UrlQuery';
 import {
   appendRunLog,
   finishRunLog,
@@ -2115,7 +2116,8 @@ export class CombatBootstrap extends Component {
     dispatchBrowserEvent('spacefight:engine-ready');
     // 调试钩子（仅带 ?__sfwalk=1 时生效，正常玩家不会触发）：初始化后直接进站内行走，
     // 供无头浏览器复现/回归站内建模、相机与 HUD，避免每次都手动飞回前哨。
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('__sfwalk')) {
+    // 原生 JSB 没有 URLSearchParams：改用安全读取，缺参数时只关掉调试钩子，不影响战斗。
+    if (hasQueryParam('__sfwalk')) {
       // 用原生定时器而非 scheduleOnce：LaunchGate 未确认时 Cocos 主循环不 tick，
       // scheduleOnce 回调不会执行，debug 钩子就永远进不了站。
       window.setTimeout(() => {

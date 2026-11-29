@@ -14,6 +14,7 @@ import {
 import { PRIMARY_OUTPOST_POSITION } from '../core/CombatSimulation';
 import { STATION_WALK_TERMINALS } from '../core/StationWalkSystem';
 import { HunyuanStationProps } from './HunyuanStationProps';
+import { readQueryParam } from '../platform/UrlQuery';
 import {
   createWorldStreamProfile,
   type WorldStreamProfile,
@@ -224,8 +225,7 @@ export class WorldStreamer {
     // 3D 混元精细建模：只加载一次，成功后应用到主前哨 chunk(0,0) 的 InteriorDetail。
     // 每个 chunk 都有一份 detail，但只有主前哨会被玩家走进去（recycleChunk 里点亮）。
     // ?hy=0 调试开关：跳过混元增强，保留原程序化建模，用于 A/B 对比排查。
-    const hyDisabled = typeof window !== 'undefined'
-      && new URLSearchParams(window.location.search).get('hy') === '0';
+    const hyDisabled = readQueryParam('hy') === '0';
     this.hunyuanProps.setDisabled(hyDisabled);
     this.hunyuanProps.load(() => {
       if (this.disposed) return;
@@ -264,8 +264,9 @@ export class WorldStreamer {
       // apply 内部幂等（applied 标志），重复调用无副作用。
       if (active && detail.isValid) this.hunyuanProps.apply(detail);
     }
-    const shell = station.getChildByName('DetailedOutpostGLB');
-    if (shell) shell.active = !active;
+    // 外壳显隐统一走 updateOutpostExterior：它会同时处理 GLB 与程序化骨架。
+    // 旧版这里只改 GLB，导致离港后程序化骨架仍是舱内态关掉的样子（站外空白）。
+    this.updateOutpostExterior(station, true);
   }
 
   public update(playerPosition: Readonly<Vec3>, deltaTime = 0): void {
@@ -326,18 +327,10 @@ export class WorldStreamer {
   }
 
   private updateOutpostExterior(station: Node, isApproach: boolean): void {
-    if (!this.detailedOutpost) return;
-    let visual = station.getChildByName('DetailedOutpostGLB');
-    if (!visual) {
-      visual = instantiate(this.detailedOutpost);
-      visual.name = 'DetailedOutpostGLB';
-      visual.setParent(station);
-    }
-    // 精细 GLB 现在取代程序化外壳，在所有空间站显示（不再只限出生点 chunk）。
-    // 例外：主前哨处于舱内行走态时隐藏外壳——它的背面会包住舱室成为纯色挡墙，
-    // 此时内景由 StationInterior/InteriorDetail 承担，程序化外壳也一并关掉。
+    // 舱内态主前哨必须先关外壳（GLB 背面会包住舱室成纯色挡墙），且 GLB 没加载时也要关。
+    // 0.13.49 把这段逻辑放进了 `if (!detailedOutpost) return` 之后，导致
+    // 「GLB 未加载 / 加载失败」时外壳状态残留；这里先无条件按舱内态处理。
     const shellHiddenForInterior = isApproach && this.interiorMode;
-    visual.active = !shellHiddenForInterior;
     const fallbackExterior = new Set([
       'StationRing.UpperAssembly',
       'StationRing.LowerAssembly',
@@ -348,12 +341,35 @@ export class WorldStreamer {
       'StationArmorShell',
       'CommandDeck',
     ]);
-    // 精细 GLB 已加载：程序化外壳一律关掉，避免青色占位几何与精细建模叠加穿模。
-    for (const child of station.children) {
-      if (fallbackExterior.has(child.name) || child.name.startsWith('DockingArm.')) {
-        child.active = false;
+    const setFallback = (active: boolean): void => {
+      for (const child of station.children) {
+        if (fallbackExterior.has(child.name) || child.name.startsWith('DockingArm.')) {
+          child.active = active;
+        }
       }
+    };
+    if (shellHiddenForInterior) {
+      setFallback(false);
+      const shell = station.getChildByName('DetailedOutpostGLB');
+      if (shell) shell.active = false;
+      return;
     }
+    if (!this.detailedOutpost) {
+      // GLB 不可用时恢复程序化外壳：站外必须有站点可见，不能只剩空白。
+      setFallback(true);
+      return;
+    }
+    let visual = station.getChildByName('DetailedOutpostGLB');
+    if (!visual) {
+      visual = instantiate(this.detailedOutpost);
+      visual.name = 'DetailedOutpostGLB';
+      visual.setParent(station);
+    }
+    visual.active = true;
+    // 精细 GLB 作为增强层叠加在程序化外壳之上，而不是替换：
+    // GLB 在远景有裁剪/加载时序问题，一旦不可见，程序化骨架仍保证站外能看到站点。
+    // 程序化件都在 GLB 内部，缩放后不会穿出 GLB 轮廓；舱内态上面已统一关掉。
+    setFallback(true);
   }
 
   public recycleChunk(chunk: WorldChunk, gridX: number, gridZ: number): void {

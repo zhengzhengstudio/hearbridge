@@ -127,7 +127,9 @@ export function touchActionLayout(
     // 同时对齐 Web 触屏 HUD 的 #AbilityControl 视觉位置。
     { role: 'deviceAbility', x: secondaryEdge - swapOffset, y: height - safe.bottom - (302 * sizedScale), radius: 42 * sizedScale },
     { role: 'cameraToggle', x: utilityEdge, y: safe.top + (44 * sizedScale), radius: 32 * sizedScale },
-    { role: 'pause', x: pauseEdge, y: safe.top + (44 * sizedScale), radius: 32 * sizedScale },
+    // 暂停键下移一档，与视角键错开：两者同 y 且 x 仅差 70px 时，真机几乎相切，
+    // 键位设置页的缩略预览里两个圆点更是挤成一团、标签重叠。
+    { role: 'pause', x: pauseEdge, y: safe.top + (96 * sizedScale), radius: 32 * sizedScale },
   ];
   // 控件整体不得侵入安全区（刘海 / 圆角 / 手势条）：
   // 玩家把控件放大后，「技能」这类高位按钮会被顶到安全区之外，既压状态栏文字又难点中。
