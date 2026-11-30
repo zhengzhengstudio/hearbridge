@@ -28,6 +28,8 @@ import { nativeTrace } from '../platform/NativeDiagnostics';
 import { attachGraphics, graphicsLayerReady, graphicsOf } from '../platform/NativeGraphicsShim';
 import type { CargoItem } from '../core/LootAndCargoSystem';
 import type { CombatSnapshot } from '../core/CombatSimulation';
+import { readinessSummary } from '../core/SortieReadiness';
+import type { SortieReadiness } from '../core/SortieReadiness';
 import {
   BOOST_MODULES,
   ENGINE_MODULES,
@@ -784,7 +786,14 @@ export class NativeCombatHud implements NativeInputFeedback {
       if (regionText) {
         this.sectorLabel.string = `${this.sectorLabel.string}  |  ${regionText}`;
       }
-      this.sectorLabel.color = advancing ? HUD_ACTIVE : HUD_CYAN;
+      // 出战整备：站内核心/巡检/货运成果折算的增益，整趟出击持续显示。
+      const readinessText = readinessSummary(snapshot.sortieReadiness);
+      if (readinessText) {
+        this.sectorLabel.string = `${this.sectorLabel.string}  |  ${readinessText}`;
+        this.sectorLabel.color = HUD_ACTIVE;
+      } else {
+        this.sectorLabel.color = advancing ? HUD_ACTIVE : HUD_CYAN;
+      }
     }
     if (this.cargoLabel) {
       this.cargoLabel.string = this.text('cargo.capacity', {
@@ -948,6 +957,15 @@ export class NativeCombatHud implements NativeInputFeedback {
     nativeTrace('hud: showPreflight before setHomeOpen');
     this.setHomeOpen(true);
     nativeTrace('hud: showPreflight after setHomeOpen');
+  }
+
+  /**
+   * 离港时由 CombatBootstrap 调用：记录本趟出战整备。
+   * 实际文案由 syncCombat 从快照的 sortieReadiness 每帧渲染（离港注入、返航清零自动同步），
+   * 这里只补一条诊断轨迹，便于真机追溯「这趟到底带了多少整备出门」。
+   */
+  public showSortieReadiness(ready: SortieReadiness): void {
+    nativeTrace(`sortie: readiness ${readinessSummary(ready)}`);
   }
 
   /** 由 CombatBootstrap 在结算后调用：把「本趟 +N 星港券」显示进前哨面板。 */

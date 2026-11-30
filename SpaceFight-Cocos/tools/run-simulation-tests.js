@@ -38,6 +38,7 @@ const compilerArguments = [
   path.join(projectRoot, 'assets', 'scripts', 'core', 'CombatSimulation.ts'),
   path.join(projectRoot, 'assets', 'scripts', 'core', 'StationSystem.ts'),
   path.join(projectRoot, 'assets', 'scripts', 'core', 'StationWalkSystem.ts'),
+  path.join(projectRoot, 'assets', 'scripts', 'core', 'SortieReadiness.ts'),
 ];
 
 try {
@@ -57,6 +58,7 @@ try {
       path.join(repositoryRoot, 'tests', 'spacefight_device_ability.test.js'),
       path.join(repositoryRoot, 'tests', 'spacefight_station_system.test.js'),
       path.join(repositoryRoot, 'tests', 'spacefight_station_walk.test.js'),
+      path.join(repositoryRoot, 'tests', 'spacefight_sortie_readiness.test.js'),
     ], {
       cwd: repositoryRoot,
       env: {

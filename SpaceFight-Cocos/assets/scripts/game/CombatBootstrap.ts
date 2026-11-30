@@ -40,6 +40,7 @@ import {
   type OutpostService,
 } from '../core/CombatSimulation';
 import { neutralFlightCommand } from '../core/FlightCommand';
+import { computeSortieReadiness, readinessSummary } from '../core/SortieReadiness';
 import { COMBAT_FEEL, PLAYER_HIT_TUNING } from '../core/FlightTuning';
 import { resolveLoadout } from '../core/WeaponCatalog';
 import type { CombatLoadout } from '../core/WeaponCatalog';
@@ -1191,9 +1192,23 @@ export class CombatBootstrap extends Component {
       }
       this.browserDockLoadout = undefined;
     }
-    this.snapshot = this.simulation.departOutpost(this.pendingCalibrationShield, this.mechanicRecoveryPending);
+    // 出战整备：把本趟站内收集的核心 / 巡检轮数 / 货运交付折算成出击增益。
+    // 必须在 exitStationWalk（不 reset 数据）之后、离开离港流程前读取。
+    const readiness = this.currentSortieReadiness();
+    const sortieInput = {
+      cores: this.stationWalk.collectedCores().size,
+      patrolRuns: this.stationWalk.patrolProgress().completedRuns,
+      freightDelivered: this.stationWalk.freightStage === 'done',
+    };
+    this.snapshot = this.simulation.departOutpost(
+      this.pendingCalibrationShield, this.mechanicRecoveryPending, sortieInput,
+    );
     this.mechanicRecoveryPending = false;
     this.pendingCalibrationShield = 0;
+    // 整备提示：HUD 战斗状态栏展示本趟战力变化，与站内预览共用文案。
+    if (readinessSummary(readiness)) {
+      this.nativeHud?.showSortieReadiness(readiness);
+    }
     this.previousHealth = this.snapshot.player.health + this.snapshot.player.shield;
     this.inputRouter?.releaseAll();
     this.projectilePresenter?.recycleAll();
@@ -1620,17 +1635,33 @@ export class CombatBootstrap extends Component {
 
   /** 把当前行走状态推给 HUD 提示层（经 bridge 读取，HUD 不持有逻辑实例）。 */
   private pushWalkHud(): void {
+    // 出战整备预览：把本趟站内成果折算的增益实时显示，玩家每捡一枚核心/跑完一轮巡检
+    // 都能看到出击战力在涨——把原本"各自发券"的割裂玩法接成有反馈的闭环。
+    const readiness = this.currentSortieReadiness();
+    const preview = readinessSummary(readiness);
+    const objective = this.stationWalk.freightStage === 'ready'
+      ? this.st('易碎件 · 左后货架旁松杆装货', 'Fragile cargo · Stop at the rear port rack')
+      : this.stationWalk.freightStage === 'carrying'
+      ? this.st('勿加速 · 右侧改装台旁松杆卸货', 'No boost · Stop at the starboard refit bay')
+      : this.st('交付完成 · 可继续巡检与回收', 'Delivered · Patrol and salvage available');
     this.nativeHud?.syncWalkHint({
       nearLabel: this.walkNearLabel(),
       terminalRows: this.walkTerminalRows(),
       coresText: this.walkCoresText(),
       patrolText: this.walkPatrolText(),
-      objectivesText: this.stationWalk.freightStage === 'ready'
-        ? this.st('易碎件 · 左后货架旁松杆装货', 'Fragile cargo · Stop at the rear port rack')
-        : this.stationWalk.freightStage === 'carrying'
-        ? this.st('勿加速 · 右侧改装台旁松杆卸货', 'No boost · Stop at the starboard refit bay')
-        : this.st('交付完成 · 可继续巡检与回收', 'Delivered · Patrol and salvage available'),
+      objectivesText: preview
+        ? `${objective}\n${this.st('出战整备', 'SORTIE READY')} · ${preview}`
+        : objective,
       notice: this.walkNoticeTime > 0 ? this.walkNotice : '',
+    });
+  }
+
+  /** 当前站内成果折算的出战整备（离港注入与 HUD 预览共用同一份计算）。 */
+  private currentSortieReadiness() {
+    return computeSortieReadiness({
+      cores: this.stationWalk.collectedCores().size,
+      patrolRuns: this.stationWalk.patrolProgress().completedRuns,
+      freightDelivered: this.stationWalk.freightStage === 'done',
     });
   }
 

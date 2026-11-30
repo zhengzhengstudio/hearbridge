@@ -2,6 +2,7 @@ import { normalizeFlightCommand } from './FlightCommand';
 import type { FlightCommand, FlightCommandInput } from './FlightCommand';
 import { ExpeditionDirector } from './ExpeditionDirector';
 import type { ExpeditionEventKind, ExpeditionSnapshot } from './ExpeditionDirector';
+import { computeSortieReadiness, type SortieReadiness } from './SortieReadiness';
 import { EnemyBehaviorSystem } from './EnemyBehaviorSystem';
 import type { EnemyIntentMode, EnemyRole } from './EnemyBehaviorSystem';
 import { LootAndCargoSystem } from './LootAndCargoSystem';
@@ -383,6 +384,8 @@ export interface CombatSnapshot {
     description: string;
     remaining: number;
   }>;
+  /** 本趟出战整备增益（站内核心/巡检/货运折算），HUD 展示用。 */
+  sortieReadiness: SortieReadiness;
   target: {
     id: string;
     kind: string;
@@ -813,6 +816,12 @@ export class CombatSimulation {
   /** 当前生效的局内强化模块 */
   private activeUpgrades: Array<{ id: string; remaining: number }> = [];
 
+  /**
+   * 出战整备：离港时把站内核心/巡检/货运成果折算成持久增益，整趟出击有效。
+   * 与掉落式 activeUpgrades 分开存放——整备不倒计时、不进掉落池，返航进站清零。
+   */
+  private sortieReadiness: SortieReadiness = computeSortieReadiness(null);
+
   /** 连击分数倍率：达到 COMBAT_FEEL.comboTiers 的阶梯就跳档 */
   private comboMultiplier(): number {
     let multiplier = 1;
@@ -830,11 +839,12 @@ export class CombatSimulation {
     shield: number;
     energy: number;
   } {
-    let fireRate = 1;
-    let damage = 1;
+    // 出战整备作为基准乘子：站内探索越充分，整趟出击都更强。
+    let fireRate = this.sortieReadiness.fireRate;
+    let damage = this.sortieReadiness.damage;
     let speed = 1;
     let shield = 1;
-    let energy = 1;
+    let energy = this.sortieReadiness.energy;
     for (const active of this.activeUpgrades) {
       const definition = COMBAT_UPGRADES.find(entry => entry.id === active.id);
       if (!definition) continue;
@@ -2702,6 +2712,7 @@ export class CombatSimulation {
           remaining: rounded(Math.max(0, active.remaining)),
         };
       }),
+      sortieReadiness: { ...this.sortieReadiness },
       target: this.targetSnapshot(),
       enemies: this.enemies.map((enemy) => ({
         id: enemy.id,
@@ -2918,6 +2929,8 @@ export class CombatSimulation {
     this.weaponsSwapped = false;
     this.swapHeld = false;
     this.activeUpgrades = [];
+    // 出战整备只在这一趟出击有效，返航进站即清零，避免下趟离港前满增益残留。
+    this.sortieReadiness = computeSortieReadiness(null);
     this.player.speedScale = 0;
     // 增益已清空，护盾上限复原到基准（含 refit 永久提升）。
     this.player.maxShield = this.baseMaxShield;
@@ -2975,8 +2988,14 @@ export class CombatSimulation {
     return this.snapshot();
   }
 
-  public departOutpost(additionalShieldCapacity = 0, mechanicRecovery = false): CombatSnapshot {
+  public departOutpost(
+    additionalShieldCapacity = 0,
+    mechanicRecovery = false,
+    sortieInput: Partial<import('./SortieReadiness').SortieReadinessInput> | null = null,
+  ): CombatSnapshot {
     this.baseMaxShield += Math.max(0, Math.floor(finiteNumber(additionalShieldCapacity, 0)));
+    // 离港注入本趟整备：站内核心/巡检/货运成果即刻折算成火力/射速/能耗增益。
+    this.sortieReadiness = computeSortieReadiness(sortieInput);
     this.combatEvents = [];
     this.docked = false;
     // 完整重置战局：否则离港首帧沿用上一局 wave/kills，会「立刻通关」并再次自动入港。

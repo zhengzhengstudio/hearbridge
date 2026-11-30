@@ -185,3 +185,32 @@ test('原生环境不直接实例化 URLSearchParams（JSB 未定义会中断战
   );
   assert.match(streamer, /readQueryParam\('hy'\)/, '精模开关必须走安全读取');
 });
+
+test('出战整备闭环：离港注入、HUD 展示、返航清零三处接线齐全', () => {
+  const sim = readSource(path.join('core', 'CombatSimulation.ts'));
+  assert.match(sim, /import \{ computeSortieReadiness[^\n]*from '\.\/SortieReadiness'/,
+    '战斗仿真必须导入整备计算模块');
+  assert.match(sim, /departOutpost\([\s\S]{0,400}sortieInput/,
+    '离港必须接收站内成果输入');
+  assert.match(sim, /this\.sortieReadiness = computeSortieReadiness\(sortieInput\)/,
+    '离港必须注入整备增益');
+  assert.match(sim, /let damage = this\.sortieReadiness\.damage/,
+    '整备倍率必须乘进战斗效果');
+  assert.match(sim, /sortieReadiness: \{ \.\.\.this\.sortieReadiness \}/,
+    '快照必须输出整备供 HUD 读取');
+  assert.match(sim, /this\.sortieReadiness = computeSortieReadiness\(null\)/,
+    '返航进站必须清零整备');
+
+  const boot = readSource(path.join('game', 'CombatBootstrap.ts'));
+  assert.match(boot, /currentSortieReadiness\(\)/,
+    '主循环必须有整备计算入口');
+  assert.match(boot, /this\.simulation\.departOutpost\([\s\S]{0,200}sortieInput/,
+    '主循环离港必须把站内成果传给仿真');
+  assert.match(boot, /outcomesText|objectivesText: preview|readinessSummary\(readiness\)/,
+    '站内 HUD 必须预览整备增益');
+
+  const hud = readSource(path.join('game', 'NativeCombatHud.ts'));
+  assert.match(hud, /readinessSummary\(snapshot\.sortieReadiness\)/,
+    '战斗 HUD 必须从快照展示整备');
+  assert.match(hud, /showSortieReadiness\(/, 'HUD 必须有整备展示方法');
+});
