@@ -37,6 +37,8 @@ export interface CoopSessionCallbacks {
   /** The relay confirmed both pilots are present — game sync may start. */
   onConnected(): void;
   onState(state: 'idle' | 'hosting' | 'joining' | 'connected' | 'peer-left' | 'error', detail?: string): void;
+  /** 中继服务器多次连接失败后触发，UI 据此隐藏/禁用联机入口，避免"点了没反应"。 */
+  onUnavailable?(reason: string): void;
 }
 
 export class WsCoopSession {
@@ -47,6 +49,10 @@ export class WsCoopSession {
   private connected = false;
   private role: 'host' | 'guest' = 'host';
   private peers: CoopPeerInfo[] = [];
+  /** 从未连上中继的次数；达到阈值判定服务端不可用。 */
+  private failedConnections = 0;
+  private unavailable = false;
+  private static readonly MAX_FAILED_CONNECTIONS = 3;
 
   public constructor(
     callbacks: CoopSessionCallbacks,
@@ -56,7 +62,14 @@ export class WsCoopSession {
     this.options = options;
   }
 
-  /** WebSocket relay is available on every platform — no feature gate needed. */
+  /**
+   * 中继可用性：默认开放，但实测多次连接失败后降级为不可用，
+   * UI 应据此隐藏入口 —— 一个点了永远在转圈的按钮比没有更伤。
+   */
+  public get available(): boolean {
+    return !this.unavailable;
+  }
+
   public static get available(): boolean {
     return true;
   }
@@ -101,6 +114,15 @@ export class WsCoopSession {
       // 重发 coop:joined，由 markConnected 再推回 connected。
       this.connected = false;
       this.peers = [];
+      if (this.failedConnections < WsCoopSession.MAX_FAILED_CONNECTIONS) {
+        this.failedConnections += 1;
+      }
+      if (this.failedConnections >= WsCoopSession.MAX_FAILED_CONNECTIONS && !this.unavailable) {
+        this.unavailable = true;
+        this.callbacks.onUnavailable?.('联机服务器暂不可用');
+        this.callbacks.onState('error', '联机服务器暂不可用，稍后再试');
+        return;
+      }
       this.callbacks.onState('error', '联机中断，正在重连…');
     });
     transport.join({
@@ -150,6 +172,11 @@ export class WsCoopSession {
   private markConnected(): void {
     if (this.connected) return;
     this.connected = true;
+    // 连上过就说明服务端可用：清零失败计数并恢复入口。
+    this.failedConnections = 0;
+    if (this.unavailable) {
+      this.unavailable = false;
+    }
     this.callbacks.onConnected();
     this.callbacks.onState('connected');
   }

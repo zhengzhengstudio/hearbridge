@@ -3,6 +3,27 @@ import type { FlightCommand, FlightCommandInput } from './FlightCommand';
 import { ExpeditionDirector } from './ExpeditionDirector';
 import type { ExpeditionEventKind, ExpeditionSnapshot } from './ExpeditionDirector';
 import { computeSortieReadiness, type SortieReadiness } from './SortieReadiness';
+import {
+  applyElementHit,
+  createSynergySnapshot,
+  decayElement,
+  elementForWeapon,
+  type SynergyReaction,
+  type SynergyReactionId,
+  type WeaponElement,
+} from './WeaponSynergy';
+import {
+  createMomentumState,
+  enemyFireRateScale,
+  enemySpeedScale,
+  incomingDamageScale,
+  isThreatImminent,
+  momentumSnapshot,
+  outgoingDamageScale,
+  stepMomentum,
+  triggerDodge,
+  type MomentumState,
+} from './CombatMomentum';
 import { EnemyBehaviorSystem } from './EnemyBehaviorSystem';
 import type { EnemyIntentMode, EnemyRole } from './EnemyBehaviorSystem';
 import { LootAndCargoSystem } from './LootAndCargoSystem';
@@ -242,6 +263,8 @@ interface AimSolution {
 interface ProjectileState {
   id: string;
   weapon: string;
+  /** 武器元素（武器协同反应用；缺省回退 kinetic） */
+  element?: WeaponElement;
   origin: Vector3;
   position: Vector3;
   velocity: Vector3;
@@ -266,7 +289,8 @@ interface ProjectileState {
 export type CombatEventSource = 'player' | 'enemy' | 'world';
 export type CombatEventType = 'hit' | 'destroyed' | 'player-hit' | 'shield-break' | 'wave-start'
   | 'rivalry-start' | 'rivalry-end' | 'ion-storm' | 'supply-drop' | 'weapon-fired' | 'outpost-serviced'
-  | 'outpost-service' | 'upgrade-activated' | 'weapons-swapped' | 'device-activated';
+  | 'outpost-service' | 'upgrade-activated' | 'weapons-swapped' | 'device-activated'
+  | 'charge-released' | 'dodge' | 'perfect-dodge' | 'synergy';
 
 export interface CombatEvent {
   readonly id: number;
@@ -376,6 +400,22 @@ export interface CombatSnapshot {
     remaining: number;
     /** 本局最高连击 */
     best: number;
+  };
+  /** 战斗势能：蓄势 / 完美闪避状态，HUD 用来显示充能条与闪避冷却 */
+  momentum: {
+    charge: number;
+    charging: boolean;
+    chargeWindow: number;
+    dodgeReady: boolean;
+    dodgeCooldown: number;
+    counterReady: boolean;
+    slowRemaining: number;
+    perfectDodges: number;
+  };
+  /** 武器协同：本局反应次数与最近一次反应名 */
+  synergy: {
+    triggers: number;
+    lastReaction: { id: SynergyReactionId; nameZh: string; nameEn: string } | null;
   };
   /** 当前生效的局内强化模块（精英 / Boss 掉落） */
   upgrades: Array<{
@@ -636,6 +676,8 @@ export class CombatSimulation {
   private pauseHeld = false;
   /** 主副武器互换的按下一拍状态（边沿触发，长按不反复切换） */
   private swapHeld = false;
+  /** 闪避键的按下一拍状态（边沿触发，长按不会连续闪避） */
+  private dodgeHeld = false;
   /** 是否已互换主副武器：true 时主开火键打副武器、副开火键打主武器 */
   private weaponsSwapped = false;
   private cameraMode: 'chase' | 'cockpit' = 'chase';
@@ -815,6 +857,15 @@ export class CombatSimulation {
 
   /** 当前生效的局内强化模块 */
   private activeUpgrades: Array<{ id: string; remaining: number }> = [];
+
+  /** 战斗势能：蓄势 / 完美闪避状态（见 CombatMomentum） */
+  private momentum: MomentumState = createMomentumState();
+  /** 敌人元素残留：击杀后随敌人移除，快照只暴露聚合信息 */
+  private elementStates = new Map<string, { element: WeaponElement; remaining: number; vulnerableUntil: number }>();
+  /** 元素反应聚合：本局触发次数 + 最近一次反应（HUD 飘字） */
+  private synergy = createSynergySnapshot();
+  /** 最近一次命中的额外伤害/反应，供本步 HUD 反馈 */
+  private lastSynergyBurst: { bonus: number; reaction: SynergyReaction | null } = { bonus: 0, reaction: null };
 
   /**
    * 出战整备：离港时把站内核心/巡检/货运成果折算成持久增益，整趟出击有效。
@@ -1214,6 +1265,8 @@ export class CombatSimulation {
     this.updateUpgrades(dt);
     this.syncUpgradeShieldCapacity();
     this.updateCombo(dt);
+    this.updateMomentum(command, dt);
+    this.decayElementStates(dt);
     this.updatePlayer(command, dt);
     this.applyRegionRules(dt);
     this.updateWorldEvents(dt);
@@ -1228,6 +1281,62 @@ export class CombatSimulation {
     this.updateReinforcements(dt);
     this.updateObjectiveSpecials(dt);
     this.updateMission(command, dt);
+  }
+
+  /**
+   * 战斗势能推进：蓄势按能量累积、闪避边沿触发。
+   * 完美闪避的判定用「当前敌方弹丸是否在临界窗口内」，这是真实威胁而非随机奖励。
+   */
+  private updateMomentum(command: FlightCommand, dt: number): void {
+    // 暂停态不推进势能（updateToggles 已维护 held 位）。
+    if (command.dodge && !this.dodgeHeld) {
+      const threat = isThreatImminent(
+        this.projectiles.filter((projectile) => projectile.owner === 'enemy'),
+        this.player.position,
+        1.2,
+      );
+      const dodgeResult = triggerDodge(this.momentum, threat);
+      if (dodgeResult.accepted) {
+        this.combatEvents.push({
+          id: this.nextCombatEventId++,
+          type: dodgeResult.perfect ? 'perfect-dodge' : 'dodge',
+          position: cloneVector(this.player.position),
+          source: 'player',
+        });
+      }
+    }
+    this.dodgeHeld = command.dodge;
+    const result = stepMomentum(this.momentum, command.charge, this.player.energy, dt);
+    if (result.energyDrain > 0) {
+      this.player.energy = Math.max(0, this.player.energy - result.energyDrain);
+    }
+    // 蓄势减速写进一个步内临时倍率，updatePlayer 读取。
+    this.momentumSpeedScale = result.playerSpeedScale;
+    if (result.releasedCharge > 0) {
+      this.combatEvents.push({
+        id: this.nextCombatEventId++,
+        type: 'charge-released',
+        position: cloneVector(this.player.position),
+        source: 'player',
+        intensity: result.releasedCharge >= 0.99 ? 'heavy' : 'medium',
+      });
+    }
+  }
+
+  /** 蓄势造成的步内移速倍率（每步由 updateMomentum 重算）。 */
+  private momentumSpeedScale = 1;
+
+  /** 元素残留随时间衰减，超导易伤到期同样失效 */
+  private decayElementStates(dt: number): void {
+    for (const [id, state] of this.elementStates) {
+      const decayed = decayElement({ element: state.element, remaining: state.remaining }, dt);
+      if (!decayed) {
+        this.elementStates.delete(id);
+        continue;
+      }
+      state.remaining = decayed.remaining;
+      if (state.vulnerableUntil <= this.elapsed) state.vulnerableUntil = 0;
+    }
   }
 
   /** 连击计时：窗口内继续杀就续上，超时断连击 */
@@ -1349,7 +1458,8 @@ export class CombatSimulation {
     }
     const ability = this.abilityEffects();
     // 超频技能提高航速；未激活时倍率为 1，位移与改造前逐值一致。
-    const speed = this.player.speedScale * ability.speed;
+    // 蓄势减速直接乘最终位移速度：蓄势是主动刹车，立即生效才有"稳住瞄准"的手感。
+    const speed = this.player.speedScale * ability.speed * this.momentumSpeedScale;
 
     const forward = this.movementForwardVector();
     const aimYaw = this.player.attitude.aimYaw;
@@ -1569,8 +1679,19 @@ export class CombatSimulation {
       source: 'player',
     });
 
+    // 蓄势释放窗口 + 完美闪避反击窗口：让"等待时机"和"精准操作"有真实收益。
+    const momentumHit = outgoingDamageScale(this.momentum);
+    if (momentumHit.counterConsumed) {
+      this.combatEvents.push({
+        id: this.nextCombatEventId++,
+        type: 'perfect-dodge',
+        position: cloneVector(this.player.position),
+        source: 'player',
+        intensity: 'heavy',
+      });
+    }
     const baseDamage = weapon.damage * this.player.damageMultiplier
-      * this.upgradeEffects().damage * ability.damage;
+      * this.upgradeEffects().damage * ability.damage * momentumHit.scale;
     const pelletCount = behavior.pelletCount ?? 1;
     const spreadRadians = ((behavior.spreadDegrees ?? 0) * Math.PI) / 180;
     for (let index = 0; index < pelletCount; index += 1) {
@@ -1589,6 +1710,7 @@ export class CombatSimulation {
       this.projectiles.push({
         id: `projectile-${this.nextProjectileId++}`,
         weapon: weapon.id,
+        element: elementForWeapon(weapon.id),
         origin,
         position: cloneVector(origin),
         velocity: {
@@ -1733,14 +1855,17 @@ export class CombatSimulation {
       // 幻影诱饵：敌人完全丢失目标 —— 不追、不积累开火冷却、也不开火。
       // 与「离子干扰只是变慢」形成打法差异，而不是又一个倍率。
       const decoyed = (enemy.decoyUntil ?? 0) > this.elapsed;
+      // 完美闪避的时缓：敌人位移与射速一起变慢（不是只慢移动，否则很假）。
+      const slowScale = enemySpeedScale(this.momentum);
+      const slowFireScale = enemyFireRateScale(this.momentum);
       const decoySpeed = decoyed ? 0 : 1;
       if (trainingProtected && range > approachRange) {
-        const speed = 4.2 * jamSpeed * decoySpeed;
+        const speed = 4.2 * jamSpeed * decoySpeed * slowScale;
         enemy.position.x += (offset.x / range) * speed * dt;
         enemy.position.y += (offset.y / range) * speed * dt;
         enemy.position.z += (offset.z / range) * speed * dt;
       } else if (!trainingProtected) {
-        const eventSpeed = (this.activeWorldEvent === 'ion-storm' ? 0.68 : 1) * jamSpeed * decoySpeed;
+        const eventSpeed = (this.activeWorldEvent === 'ion-storm' ? 0.68 : 1) * jamSpeed * decoySpeed * slowScale;
         enemy.position.x += behavior.desiredVelocity.x * eventSpeed * dt;
         enemy.position.y += behavior.desiredVelocity.y * eventSpeed * dt;
         enemy.position.z += behavior.desiredVelocity.z * eventSpeed * dt;
@@ -1751,7 +1876,7 @@ export class CombatSimulation {
         z: (enemy.position.z - previousPosition.z) / dt,
       } : { x: 0, y: 0, z: 0 };
 
-      enemy.fireCooldown -= dt * jamFireRate * decoySpeed;
+      enemy.fireCooldown -= dt * jamFireRate * decoySpeed * slowFireScale;
       enemy.ramCooldown = Math.max(0, enemy.ramCooldown - dt);
       enemy.telegraphElapsed += dt;
       if (trainingProtected && !rival) continue;
@@ -2044,6 +2169,12 @@ export class CombatSimulation {
         }
       }
     }
+    // 死亡的敌人不再保留元素残留，避免 Map 随波次无限增长。
+    for (const id of this.elementStates.keys()) {
+      if (!this.enemies.some((enemy) => enemy.id === id && enemy.health > 0)) {
+        this.elementStates.delete(id);
+      }
+    }
     this.enemies = this.enemies.filter((enemy) => enemy.health > 0);
   }
 
@@ -2075,9 +2206,44 @@ export class CombatSimulation {
     target: EnemyState,
     previousPosition: Vector3,
   ): void {
-    const damage = Math.min(target.health, projectile.damage);
-    target.health -= projectile.damage;
+    // 武器协同：不同元素接续命中触发反应（过载/超导/连锁/碎裂）。
+    // 同元素只续期，避免单把武器高频开火刷反应。
+    const incomingElement = projectile.element ?? elementForWeapon(projectile.weapon);
+    const previousElement = this.elementStates.get(target.id);
+    const synergy = applyElementHit(
+      previousElement ? { element: previousElement.element, remaining: previousElement.remaining } : null,
+      incomingElement,
+      projectile.damage,
+    );
+    const vulnerable = previousElement && previousElement.vulnerableUntil > this.elapsed
+      ? 1.3 : 1;
+    this.elementStates.set(target.id, {
+      element: synergy.state.element,
+      remaining: synergy.state.remaining,
+      vulnerableUntil: synergy.reaction?.vulnerableScale && synergy.reaction.duration > 0
+        ? this.elapsed + synergy.reaction.duration
+        : (previousElement?.vulnerableUntil ?? 0),
+    });
+    if (synergy.reaction) {
+      this.synergy.triggers += 1;
+      this.synergy.lastReaction = {
+        id: synergy.reaction.id,
+        nameZh: synergy.reaction.nameZh,
+        nameEn: synergy.reaction.nameEn,
+      };
+      this.lastSynergyBurst = { bonus: synergy.bonusDamage, reaction: synergy.reaction };
+    }
+
+    const totalDamage = projectile.damage * vulnerable + synergy.bonusDamage;
+    const damage = Math.min(target.health, totalDamage);
+    target.health -= totalDamage;
     target.lastDamagedBy = 'player';
+    // 超导：减速敌人（与离子干扰叠加），持续到 vulnerableUntil。
+    if (synergy.reaction?.slowScale && synergy.reaction.duration > 0) {
+      target.jammedUntil = Math.max(target.jammedUntil ?? 0, this.elapsed + synergy.reaction.duration);
+      target.jamSpeedScale = synergy.reaction.slowScale;
+      target.jamFireRateScale = synergy.reaction.slowScale;
+    }
     this.combatEvents.push({
       id: this.nextCombatEventId++,
       type: 'hit',
@@ -2088,6 +2254,35 @@ export class CombatSimulation {
       lethal: target.health <= 0,
       source: 'player',
     });
+    if (synergy.reaction) {
+      this.combatEvents.push({
+        id: this.nextCombatEventId++,
+        type: 'synergy',
+        position: cloneVector(target.position),
+        targetId: target.id,
+        weapon: synergy.reaction.id,
+        damage: synergy.bonusDamage,
+        source: 'player',
+      });
+      // 过载/碎裂的溅射：对附近敌人造成额外伤害（反应自带，不依赖武器行为）。
+      if (synergy.reaction.splashRadius > 0) {
+        for (const other of this.enemies) {
+          if (other.id === target.id || other.health <= 0) continue;
+          if (distance(target.position, other.position) > synergy.reaction.splashRadius + other.radius) continue;
+          other.health -= synergy.bonusDamage;
+          other.lastDamagedBy = 'player';
+          this.combatEvents.push({
+            id: this.nextCombatEventId++,
+            type: 'synergy',
+            position: cloneVector(other.position),
+            targetId: other.id,
+            weapon: synergy.reaction.id,
+            damage: synergy.bonusDamage,
+            source: 'player',
+          });
+        }
+      }
+    }
     if (projectile.splashRadius && projectile.splashDamageScale) {
       const splashDamage = projectile.damage * projectile.splashDamageScale;
       for (const other of this.enemies) {
@@ -2238,7 +2433,8 @@ export class CombatSimulation {
 
   private damagePlayer(damage: number): void {
     if (this.player.spawnProtection > 0 || this.failed) return;
-    this.pendingPlayerDamage += Math.max(0, damage);
+    // 闪避无敌帧：完全免伤（环境伤害走 damagePlayerFromEnvironment，不受闪避豁免）。
+    this.pendingPlayerDamage += Math.max(0, damage) * incomingDamageScale(this.momentum);
   }
 
   /**
@@ -2703,6 +2899,11 @@ export class CombatSimulation {
         remaining: rounded(Math.max(0, this.comboTimer)),
         best: this.comboBest,
       },
+      momentum: momentumSnapshot(this.momentum),
+      synergy: {
+        triggers: this.synergy.triggers,
+        lastReaction: this.synergy.lastReaction,
+      },
       upgrades: this.activeUpgrades.map((active) => {
         const definition = COMBAT_UPGRADES.find(entry => entry.id === active.id);
         return {
@@ -2928,6 +3129,12 @@ export class CombatSimulation {
     this.comboTimer = 0;
     this.weaponsSwapped = false;
     this.swapHeld = false;
+    this.dodgeHeld = false;
+    this.momentum = createMomentumState();
+    this.momentumSpeedScale = 1;
+    this.elementStates.clear();
+    this.synergy = createSynergySnapshot();
+    this.lastSynergyBurst = { bonus: 0, reaction: null };
     this.activeUpgrades = [];
     // 出战整备只在这一趟出击有效，返航进站即清零，避免下趟离港前满增益残留。
     this.sortieReadiness = computeSortieReadiness(null);
@@ -3020,6 +3227,12 @@ export class CombatSimulation {
     this.comboCount = 0;
     this.comboTimer = 0;
     this.comboBest = 0;
+    this.dodgeHeld = false;
+    this.momentum = createMomentumState();
+    this.momentumSpeedScale = 1;
+    this.elementStates.clear();
+    this.synergy = createSynergySnapshot();
+    this.lastSynergyBurst = { bonus: 0, reaction: null };
     this.activeUpgrades = [];
     this.projectiles = [];
     this.debris = [];

@@ -136,6 +136,10 @@ export class GamepadFlightInput {
       swapWeapons: pressed(2),
       // RB（按钮 5）释放战术设备技能，与桌面 F 键一致。
       deviceAbility: pressed(5),
+      // LT（按钮 6 已给副武器）：蓄势用左摇杆按下 L3(10)，闪避用 B(1) 长按。
+      // 避免与现有开火/互换冲突；手柄键位可在设置里改。
+      charge: pressed(10),
+      dodge: pressed(1),
       // A 键确认"继续深入"，与桌面 Enter / 触屏按钮保持一致。
       advanceRequested: justPressed(0),
     });

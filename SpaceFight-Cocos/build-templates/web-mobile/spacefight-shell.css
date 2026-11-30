@@ -678,6 +678,21 @@ body[data-input-mode="touch"] .desktop-only { display: none; }
   height: 76px;
   border-color: rgba(240, 168, 60, 0.62);
 }
+/* 蓄势/闪避：技能键占据右下内侧，两键上移一层，避开技能/推进/副炮。 */
+#ChargeControl {
+  right: calc(152px + var(--safe-right));
+  bottom: calc(248px + var(--safe-bottom));
+  width: 70px;
+  height: 70px;
+  border-color: rgba(240, 168, 60, 0.7);
+}
+#DodgeControl {
+  right: calc(50px + var(--safe-right));
+  bottom: calc(248px + var(--safe-bottom));
+  width: 70px;
+  height: 70px;
+  border-color: rgba(124, 224, 196, 0.7);
+}
 
 #CameraControl,
 #PauseControl {

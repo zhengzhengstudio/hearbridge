@@ -671,6 +671,21 @@ body[data-input-mode="touch"] .desktop-only { display: none; }
   height: 92px;
 }
 
+/* 蓄势 / 闪避：放在推进键上方与副炮左侧，避开主炮/推进/视角/暂停的安全圆区。 */
+#ChargeControl {
+  right: calc(150px + var(--safe-right));
+  bottom: calc(160px + var(--safe-bottom));
+  width: 76px;
+  height: 76px;
+  border-color: rgba(240, 168, 60, 0.7);
+}
+#DodgeControl {
+  right: calc(46px + var(--safe-right));
+  bottom: calc(262px + var(--safe-bottom));
+  width: 76px;
+  height: 76px;
+  border-color: rgba(124, 224, 196, 0.7);
+}
 #CameraControl,
 #PauseControl {
   top: calc(20px + var(--safe-top));

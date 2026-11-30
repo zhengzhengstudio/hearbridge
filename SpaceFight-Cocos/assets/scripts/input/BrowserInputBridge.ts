@@ -299,6 +299,8 @@ export class BrowserInputBridge {
         ['ReturnControl', 'returnRequested'],
         ['AdvanceControl', 'advanceRequested'],
         ['SwapWeaponsControl', 'swapWeapons'],
+        ['ChargeControl', 'charge'],
+        ['DodgeControl', 'dodge'],
       ];
       const measured = controls.flatMap(([id, role]) => {
         const element = documentRef.getElementById(id);

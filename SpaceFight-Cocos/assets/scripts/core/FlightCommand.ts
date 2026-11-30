@@ -13,6 +13,13 @@ export interface FlightCommand extends FlightLookCommand {
   swapWeapons: boolean;
   /** 战术设备主动技能（边沿触发；桌面 F / 手柄 RB / 触屏技能键）。 */
   deviceAbility: boolean;
+  /**
+   * 蓄势：按住累积，松开后短时间窗口内下一发伤害放大。
+   * 按住态直接透传，边沿/释放由仿真内部的状态机处理。
+   */
+  charge: boolean;
+  /** 精准闪避：边沿触发，临界时机触发完美闪避。 */
+  dodge: boolean;
   /** One press pulse, already edge-detected by the input adapter. */
   cameraToggle: boolean;
   pause: boolean;
@@ -48,6 +55,8 @@ export function neutralFlightCommand(): FlightCommand {
     secondaryFire: false,
     swapWeapons: false,
     deviceAbility: false,
+    charge: false,
+    dodge: false,
     cameraToggle: false,
     pause: false,
     returnRequested: false,
@@ -67,6 +76,8 @@ export function normalizeFlightCommand(input?: FlightCommandInput | null): Fligh
     secondaryFire: isPressed(source.secondaryFire),
     swapWeapons: isPressed(source.swapWeapons),
     deviceAbility: isPressed(source.deviceAbility),
+    charge: isPressed(source.charge),
+    dodge: isPressed(source.dodge),
     cameraToggle: isPressed(source.cameraToggle),
     pause: isPressed(source.pause),
     returnRequested: isPressed(source.returnRequested),

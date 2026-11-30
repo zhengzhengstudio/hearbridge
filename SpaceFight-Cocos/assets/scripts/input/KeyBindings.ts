@@ -18,6 +18,8 @@ export type GameAction =
   | 'secondaryFire'
   | 'swapWeapons'
   | 'deviceAbility'
+  | 'charge'
+  | 'dodge'
   | 'cameraToggle'
   | 'pause'
   | 'returnRequested'
@@ -33,6 +35,8 @@ export const GAME_ACTIONS: readonly GameAction[] = [
   'boost',
   'swapWeapons',
   'deviceAbility',
+  'charge',
+  'dodge',
   'cameraToggle',
   'pause',
   'returnRequested',
@@ -50,6 +54,8 @@ export const GAME_ACTION_LABELS: Readonly<Record<GameAction, string>> = {
   boost: '推进加速',
   swapWeapons: '切换主副武器',
   deviceAbility: '战术设备技能',
+  charge: '蓄势强攻',
+  dodge: '精准闪避',
   cameraToggle: '切换视角',
   pause: '暂停',
   returnRequested: '返航',
@@ -68,6 +74,9 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   boost: ['ShiftLeft'],
   swapWeapons: ['KeyE'],
   deviceAbility: ['KeyF'],
+  // 蓄势用 C、闪避用 V：与开火/技能/互换都不冲突，左手也能在 WASD 附近够到。
+  charge: ['KeyC'],
+  dodge: ['KeyV'],
   cameraToggle: ['F2'],
   pause: ['Escape'],
   returnRequested: ['KeyR'],
@@ -197,7 +206,9 @@ export type TouchControlId =
   | 'returnRequested'
   | 'advanceRequested'
   | 'swapWeapons'
-  | 'deviceAbility';
+  | 'deviceAbility'
+  | 'charge'
+  | 'dodge';
 
 export interface TouchControlPosition {
   /** 归一化到可见区域宽高的 0..1，避免横竖屏切换后位置跑飞。 */
@@ -209,7 +220,7 @@ export type TouchLayoutOffsets = Partial<Record<TouchControlId, TouchControlPosi
 
 const TOUCH_CONTROL_IDS: readonly TouchControlId[] = [
   'movement', 'primaryFire', 'secondaryFire', 'boost', 'cameraToggle', 'pause',
-  'returnRequested', 'advanceRequested', 'swapWeapons', 'deviceAbility',
+  'returnRequested', 'advanceRequested', 'swapWeapons', 'deviceAbility', 'charge', 'dodge',
 ];
 
 function clamp01(value: number): number {

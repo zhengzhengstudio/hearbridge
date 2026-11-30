@@ -240,3 +240,39 @@ test('飞行员生涯：评级/段位/战绩墙/高危悬赏全链路已接线',
   assert.match(career, /if \(!extracted && grade !== 'C'\) grade = 'B'/, '失败远征评级必须封顶 B');
   assert.match(career, /BOUNTY_SAFEBOX_RATIO = 0\.3/, '安全箱必须保底 30%');
 });
+
+test('武器协同/蓄势闪避/联机僚机：三大玩法新系统全链路已接线', () => {
+  const sim = readSource(path.join('core', 'CombatSimulation.ts'));
+  // 武器协同
+  assert.match(sim, /applyElementHit\(/, '命中必须结算元素反应');
+  assert.match(sim, /type: 'synergy'/, '反应必须产生 synergy 事件供 HUD 反馈');
+  // 蓄势 / 闪避
+  assert.match(sim, /outgoingDamageScale\(this\.momentum\)/, '开火必须吃蓄势/反击倍率');
+  assert.match(sim, /incomingDamageScale\(this\.momentum\)/, '闪避无敌帧必须免伤');
+  assert.match(sim, /isThreatImminent\(/, '完美闪避必须基于真实威胁');
+  assert.match(sim, /momentumSpeedScale/, '蓄势必须真实降低移速');
+  // 快照字段
+  assert.match(sim, /momentum: momentumSnapshot\(this\.momentum\)/, '快照必须暴露势能状态');
+  assert.match(sim, /synergy: \{/, '快照必须暴露协同状态');
+
+  const boot = readSource(path.join('game', 'CombatBootstrap.ts'));
+  // 联机 presence 字段不再写死
+  assert.match(boot, /velocity: \{ x: forward\.x \* speed/, 'presence 速度必须真实');
+  assert.match(boot, /firing: Boolean\(cmd\?\.primaryFire/, 'presence 开火状态必须真实');
+  assert.match(boot, /boosting: Boolean\(cmd\?\.boost\)/, 'presence 推进状态必须真实');
+  // 僚机渲染 + 共享战利品接线
+  assert.match(boot, /wingmanPresenter\?\.sync\(this\.coopRemote/, '远端 presence 必须驱动僚机渲染');
+  assert.match(boot, /reconcileSharedLoot\(this\.coopLootLedger/, '远端分数必须结算共享补给');
+  assert.match(boot, /securedCargoValue \+ this\.coopSupportValue/, '共享补给必须并入返航货值');
+  // 服务端不可用时降级
+  assert.match(boot, /onUnavailable:/, '必须监听中继不可用');
+  assert.match(boot, /setCoopBridgeAvailable\(false\)/, '不可用时必须隐藏联机入口');
+
+  const input = readSource(path.join('core', 'FlightCommand.ts'));
+  assert.match(input, /charge: boolean/, '输入命令必须含蓄势');
+  assert.match(input, /dodge: boolean/, '输入命令必须含闪避');
+
+  const session = readSource(path.join('platform', 'WsCoopSession.ts'));
+  assert.match(session, /onUnavailable\?\(reason/, '会话必须有不可用回调');
+  assert.match(session, /failedConnections >= WsCoopSession\.MAX_FAILED_CONNECTIONS/, '必须按失败次数判不可用');
+});

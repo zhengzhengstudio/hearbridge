@@ -22,7 +22,10 @@ export type TouchAction =
   /** 战斗中主副武器互换（与桌面 E 键、手柄 X 键一致）。 */
   | 'swapWeapons'
   /** 战术设备主动技能（与桌面 F 键、手柄 RB 一致）。 */
-  | 'deviceAbility';
+  | 'deviceAbility'
+  /** 蓄势强攻（按住）与精准闪避（点按）。 */
+  | 'charge'
+  | 'dodge';
 
 interface Point {
   x: number;
@@ -155,6 +158,8 @@ export class TouchFlightInput {
       advanceRequested: activeActions.has('advanceRequested'),
       swapWeapons: activeActions.has('swapWeapons'),
       deviceAbility: activeActions.has('deviceAbility'),
+      charge: activeActions.has('charge'),
+      dodge: activeActions.has('dodge'),
     });
     this.lookX = 0;
     this.lookY = 0;

@@ -121,7 +121,8 @@ const HUD_GREEN = new Color(91, 211, 170, 230);
 export type StationServiceId = 'repair' | 'resupply' | 'refit';
 export type CoopHudState = 'idle' | 'hosting' | 'joining' | 'connected' | 'peer-left' | 'error';
 export interface CoopHudBridge {
-  readonly available: boolean;
+  /** 服务端不可用时可由外层置 false，HUD 据此隐藏入口。 */
+  available: boolean;
   host(): void;
   join(code?: string): void;
   close(): void;
@@ -1137,6 +1138,17 @@ export class NativeCombatHud implements NativeInputFeedback {
     this.coopState = state;
     this.coopDetail = detail ?? '';
     this.coopCode = code ?? '';
+    this.updateCoopLabels();
+  }
+
+  /** 中继服务端不可用时禁用联机入口（按钮不响应 + 面板显示原因）。 */
+  public setCoopBridgeAvailable(available: boolean): void {
+    // 服务端不可用时把入口桥整体置为不可用，已有的 updateCoopControls/Labels
+    // 会据此隐藏按钮并显示"联机暂不可用"，不需要新增 UI 节点。
+    const bridge = this.actions?.coop;
+    if (bridge) bridge.available = available;
+    if (!available) this.coopDetail = this.text('coop.unavailable');
+    this.updateCoopControls();
     this.updateCoopLabels();
   }
 

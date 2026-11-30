@@ -40,6 +40,14 @@ import {
   type OutpostService,
 } from '../core/CombatSimulation';
 import { neutralFlightCommand } from '../core/FlightCommand';
+import type { FlightCommand } from '../core/FlightCommand';
+import { WingmanPresenter } from './WingmanPresenter';
+import {
+  reconcileSharedLoot,
+  createCoopLootLedger,
+  type CoopLootLedger,
+  type RemotePresenceLike,
+} from '../core/CoopSharedLoot';
 import { computeSortieReadiness, readinessSummary } from '../core/SortieReadiness';
 import { bountyLoss, bountyPayout, gradeSortie } from '../core/PilotCareer';
 import {
@@ -450,6 +458,8 @@ export class CombatBootstrap extends Component {
   private simulation = this.createSimulation();
   private snapshot: CombatSnapshot = this.simulation.step({}, 0);
   private shipPresenter: ShipPresenter | null = null;
+  /** 联机僚机渲染器：让 coopRemote 真正可见，而不是只存不用。 */
+  private wingmanPresenter: WingmanPresenter | null = null;
   private projectilePresenter: ProjectilePresenter | null = null;
   private combatFeedbackPresenter: CombatFeedbackPresenter | null = null;
   /** 贴图视觉层：星空 / 火球 / 炮口火光 / 命中火花 */
@@ -576,6 +586,11 @@ export class CombatBootstrap extends Component {
   private coopSeq = 0;
   private coopStreamElapsed = 0;
   private coopRemote: CoopPresence | null = null;
+  /** 本帧输入命令缓存：联机 presence 要用真实开火/推进状态，不能写死 false。 */
+  private coopCommand: FlightCommand | null = null;
+  /** 联机共享战利品账本：远端真实击杀分数折算的本端协同补给，幂等防刷。 */
+  private coopLootLedger: CoopLootLedger = createCoopLootLedger();
+  private coopSupportValue = 0;
   private coopSignalHandler: ((message: CoopMessage) => void) | null = null;
   /** 记录上一次绑定过 onMessage 的 transport：换连接必须重新绑定，否则第二局收不到 presence。 */
   private lastCoopTransport: ReturnType<typeof activeCoopTransport> = null;
@@ -728,6 +743,7 @@ export class CombatBootstrap extends Component {
     }
 
     const command = this.inputRouter?.consumeCommand() || neutralFlightCommand();
+    this.coopCommand = command;
     const dockRequested = this.browserDockRequested;
     this.browserDockRequested = false;
     // 返航闩锁：点一下即持续返航（不必一直按住，松手也不会中断）。
@@ -767,6 +783,8 @@ export class CombatBootstrap extends Component {
     this.cocosInput?.refreshInteractionState();
     this.dispatchCombatState(deltaTime);
     this.shipPresenter.sync(this.snapshot);
+    // 联机僚机：把远端 presence 驱动的可视机同步到场景（断线自动隐藏）。
+    this.wingmanPresenter?.sync(this.coopRemote, deltaTime);
     this.projectilePresenter?.sync(this.snapshot);
     this.combatFeedbackPresenter?.sync(this.snapshot);
     this.combatVisuals?.sync(this.snapshot, deltaTime);
@@ -1014,6 +1032,12 @@ export class CombatBootstrap extends Component {
       },
       onConnected: () => this.nativeHud?.setCoopState('connected', undefined, this.coopCode),
       onState: (state, detail) => this.nativeHud?.setCoopState(state, detail, this.coopCode),
+      onUnavailable: () => {
+        // 服务端多次连不上：关掉入口，别让玩家点一个永远转圈的按钮。
+        this.coopBridge.available = false;
+        this.wingmanPresenter?.clear();
+        this.nativeHud?.setCoopBridgeAvailable(false);
+      },
     });
     // presence 帧由 syncCoopNetwork 通过 activeCoopTransport 直接接收，这里仅保底。
     session.onMessage(() => {});
@@ -1144,7 +1168,10 @@ export class CombatBootstrap extends Component {
     this.snapshot = this.simulation.serviceAtOutpost();
     // 结算必须让玩家「看得见入账」：旧版静默发券且货值 ÷5，玩家只看到买东西在扣钱，
     // 体感就是星港券只出不入。现在按货值 + 击杀发券（含保底），并把 +N 推给 HUD。
-    const cargoValue = this.snapshot.navigation.securedCargoValue;
+    // 联机协同补给：远端真实击杀折算的货值并入本趟收益，返航后清零避免跨趟累积。
+    const cargoValue = this.snapshot.navigation.securedCargoValue + this.coopSupportValue;
+    this.coopSupportValue = 0;
+    this.coopLootLedger = createCoopLootLedger();
     const kills = this.snapshot.mission.kills;
     const balanceBefore = loadEconomy().starportTickets;
     const receipt = `${this.snapshot.mission.id}:${this.snapshot.tick}:${this.snapshot.player.score}`;
@@ -1816,6 +1843,10 @@ export class CombatBootstrap extends Component {
     this.defeatSettled = false;
     this.bountyActive = false;
     clearBountyStake();
+    // 联机补给按趟结算：重开必须清空，否则上一趟的远端分数会串进新一趟。
+    this.coopSupportValue = 0;
+    this.coopLootLedger = createCoopLootLedger();
+    this.wingmanPresenter?.clear();
     this.nativeHud?.clearTicketSettlement();
     // 重新出击必须沿用玩家当前所选任务与装配：旧版 createSimulation() 走默认参数，
     // 原生端恒回落到 salvage + 默认装配，主页却仍显示旧任务名。
@@ -2197,6 +2228,8 @@ export class CombatBootstrap extends Component {
 
     nativeTrace('boot: loading essential ships');
     this.shipPresenter = new ShipPresenter(shipRoot, this.graphicsProfile.maxVisibleEnemies);
+    this.wingmanPresenter = new WingmanPresenter(shipRoot);
+    this.wingmanPresenter.initialize();
     this.shipPresenter.setPlayerShipKind(resolveLoadout(readBrowserLoadout()).ship);
     const player = this.shipPresenter.initialize();
     // 让尾焰辉光每帧朝向相机（与 CombatVisuals 共用同一 CombatCamera 节点）。
@@ -2644,8 +2677,16 @@ export class CombatBootstrap extends Component {
           // CoopMessage 是联合类型，TS 4.9 无法靠 `t` 判别式自动收窄，
           // 这里显式守卫出 presence 分支再交给 buffer。
           if ((message as CoopPresence).t === 'presence') {
-            this.coopPresenceBuffer.push(message as CoopPresence);
+            const presence = message as CoopPresence;
+            this.coopPresenceBuffer.push(presence);
             this.coopRemote = this.coopPresenceBuffer.latest();
+            // 共享战利品：远端击杀 → 本端协同补给，账本按 seq 幂等，防止重帧刷分。
+            const result = reconcileSharedLoot(this.coopLootLedger, presence as RemotePresenceLike);
+            this.coopLootLedger = result.ledger;
+            if (result.credit > 0) {
+              // 累加到独立补给池，返航结算并入货值（HUD 结算面板会显示总额）。
+              this.coopSupportValue += result.credit;
+            }
           }
         };
         this.coopSignalHandler = handler;
@@ -2664,6 +2705,11 @@ export class CombatBootstrap extends Component {
           Math.sin(player.aimPitch),
           Math.cos(player.aimYaw) * Math.cos(player.aimPitch),
         );
+        // 用真实运动状态填充 presence，僚机才会像在飞而不是钉在原地：
+        // 速度沿机头方向按 speedScale 推算（仿真内部速度单位与世界一致），
+        // 开火/推进直接取本帧输入，不再写死 false。
+        const speed = player.speedScale;
+        const cmd = this.coopCommand;
         const presence: CoopPresence = {
           t: 'presence',
           seq: this.coopSeq,
@@ -2673,10 +2719,10 @@ export class CombatBootstrap extends Component {
           energy: player.energy,
           score: player.score,
           position: { x: player.position.x, y: player.position.y, z: player.position.z },
-          velocity: { x: 0, y: 0, z: 0 },
+          velocity: { x: forward.x * speed, y: forward.y * speed, z: forward.z * speed },
           forward: { x: forward.x, y: forward.y, z: forward.z },
-          firing: false,
-          boosting: false,
+          firing: Boolean(cmd?.primaryFire || cmd?.secondaryFire),
+          boosting: Boolean(cmd?.boost),
         };
         transport.send(presence);
       }

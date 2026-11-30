@@ -127,6 +127,8 @@ export class DesktopFlightInput {
       secondaryFire: this.secondaryTap || this.secondaryFire || pressed('secondaryFire'),
       swapWeapons: pressed('swapWeapons'),
       deviceAbility: pressed('deviceAbility'),
+      charge: pressed('charge'),
+      dodge: pressed('dodge'),
       cameraToggle: this.cameraTogglePending,
       pause: this.pausePending,
       returnRequested: this.returnPending || pressed('returnRequested'),
