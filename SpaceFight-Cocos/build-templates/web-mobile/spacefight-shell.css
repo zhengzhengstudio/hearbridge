@@ -164,6 +164,10 @@ button:focus-visible {
 .mission-choice { display: grid; gap: 5px; max-width: 27rem; margin: 12px 0; }
 .mission-choice label { font-size: 12px; color: #b9cdd1; }
 .mission-choice select { width: 100%; min-height: 42px; padding: 6px 12px; border: 1px solid #4b7980; border-radius: 4px; background: #102129; color: #f1f7f8; font: inherit; color-scheme: dark; }
+.bounty-choice { display: grid; gap: 4px; max-width: 27rem; margin: 10px 0; }
+.bounty-choice button { min-height: 38px; padding: 6px 12px; border: 1px solid #7a5a3a; border-radius: 4px; background: #241a12; color: #ffc857; font: inherit; cursor: pointer; }
+.bounty-choice button[aria-pressed="true"] { border-color: #ffc857; background: #3a2a14; box-shadow: inset 0 0 0 1px #ffc857; }
+.bounty-choice small { color: #b99a70; font-size: 11px; line-height: 1.35; }
 .mission-choice select:focus-visible { outline: 2px solid #8cdee2; outline-offset: 2px; }
 .mission-choice p { min-height: 2.5em; margin: 0; color: #c2d2d7; font-size: 13px; line-height: 1.35; }
 

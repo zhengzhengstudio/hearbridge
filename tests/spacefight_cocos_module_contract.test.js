@@ -214,3 +214,29 @@ test('出战整备闭环：离港注入、HUD 展示、返航清零三处接线�
     '战斗 HUD 必须从快照展示整备');
   assert.match(hud, /showSortieReadiness\(/, 'HUD 必须有整备展示方法');
 });
+
+test('飞行员生涯：评级/段位/战绩墙/高危悬赏全链路已接线', () => {
+  const boot = readSource(path.join('game', 'CombatBootstrap.ts'));
+  // 返航评级 + 生涯落盘 + HUD 展示
+  assert.match(boot, /gradeSortie\(\{/, '返航必须计算远征评级');
+  assert.match(boot, /recordSortie\(/, '返航必须把战绩计入生涯存档');
+  assert.match(boot, /showSortieRating\(/, '返航必须展示评级面板');
+  // 失败也要结算（断连胜 + 悬赏扣押金）
+  assert.match(boot, /settleDefeat\(\)/, '失败路径必须结算生涯');
+  assert.match(boot, /bountyLoss\(/, '悬赏失败必须按安全箱规则扣押金');
+  // 高危悬赏下单入口 + 幂等清理
+  assert.match(boot, /spacefight:bounty-order/, '主循环必须监听高危悬赏下单');
+  assert.match(boot, /setBountyStake\(/, '下单必须写入押金存档');
+  assert.match(boot, /clearBountyStake\(\)/, '结算后必须清理押金');
+
+  const hud = readSource(path.join('game', 'NativeCombatHud.ts'));
+  assert.match(hud, /public showSortieRating\(/, 'HUD 必须有评级展示方法');
+  assert.match(hud, /rankForPoints\(/, 'HUD 必须渲染段位进度');
+  assert.match(hud, /achievementProgress\(/, 'HUD 必须渲染成就进度');
+  assert.match(hud, /newlyUnlocked|lastUnlocked/, 'HUD 必须展示新解锁成就');
+
+  const career = readSource(path.join('core', 'PilotCareer.ts'));
+  assert.match(career, /GRADE_THRESHOLDS/, '评级必须有明确阈值');
+  assert.match(career, /if \(!extracted && grade !== 'C'\) grade = 'B'/, '失败远征评级必须封顶 B');
+  assert.match(career, /BOUNTY_SAFEBOX_RATIO = 0\.3/, '安全箱必须保底 30%');
+});

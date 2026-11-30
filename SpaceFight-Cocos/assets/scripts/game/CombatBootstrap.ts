@@ -41,6 +41,13 @@ import {
 } from '../core/CombatSimulation';
 import { neutralFlightCommand } from '../core/FlightCommand';
 import { computeSortieReadiness, readinessSummary } from '../core/SortieReadiness';
+import { bountyLoss, bountyPayout, gradeSortie } from '../core/PilotCareer';
+import {
+  clearBountyStake,
+  readBountyStake,
+  recordSortie,
+  setBountyStake,
+} from '../core/PilotCareerStore';
 import { COMBAT_FEEL, PLAYER_HIT_TUNING } from '../core/FlightTuning';
 import { resolveLoadout } from '../core/WeaponCatalog';
 import type { CombatLoadout } from '../core/WeaponCatalog';
@@ -481,6 +488,10 @@ export class CombatBootstrap extends Component {
   private browserDockRequested = false;
   private browserDockLoadout: CombatLoadout | undefined;
   private dockedAtOutpost = false;
+  /** 本趟是否挂了高危悬赏（出击时读押金，返航/失败时结算）。 */
+  private bountyActive = false;
+  /** 失败远征是否已结算过（防止每帧重复扣押金/重复计入生涯）。 */
+  private defeatSettled = false;
   private pendingCalibrationShield = 0;
   /** 站内玩法系统：任务板 / 交易 / 设施 / 校准改装，存档与经济端口在此注入。 */
   private readonly stationBridge: StationHudBridge | null = this.stationSystem
@@ -659,6 +670,7 @@ export class CombatBootstrap extends Component {
       window.addEventListener('spacefight:loadout-change', this.handleLoadoutChange);
       window.addEventListener('spacefight:mission-change', this.handleMissionChange);
       window.addEventListener('spacefight:restart', this.handleRestart);
+      window.addEventListener('spacefight:bounty-order', this.handleBountyOrder);
       window.addEventListener('spacefight:graphics-tier', this.handleGraphicsTier);
       window.addEventListener('spacefight:viewport-layout', this.handleViewportLayout);
       window.addEventListener('spacefight:input-settings', this.handleInputSettings);
@@ -735,6 +747,11 @@ export class CombatBootstrap extends Component {
     // 把当前阶段回灌给输入层：决策阶段里空格/Enter 才是"继续深入"，
     // 其他阶段保持纯射击语义，避免改动主武器手感。
     this.desktopInput?.setSnapshotPhase(this.snapshot.expedition.phase);
+    // 失败结算：远征失败也要计入生涯（断连胜、评级封顶 B），挂了悬赏则扣押金。
+    // 只结算一次，receipt 幂等双保险。
+    if (this.snapshot.mission.status === 'failed' && !this.defeatSettled) {
+      this.settleDefeat();
+    }
     // 已停靠时不要每帧重复入港：否则 serviceAtOutpost / 发券 / 事件会被反复触发。
     if (this.snapshot.mission.status === 'complete' && !this.dockedAtOutpost) {
       this.enterOutpost();
@@ -797,6 +814,7 @@ export class CombatBootstrap extends Component {
     window.removeEventListener('spacefight:loadout-change', this.handleLoadoutChange);
     window.removeEventListener('spacefight:mission-change', this.handleMissionChange);
     window.removeEventListener('spacefight:restart', this.handleRestart);
+    window.removeEventListener('spacefight:bounty-order', this.handleBountyOrder);
     window.removeEventListener('spacefight:graphics-tier', this.handleGraphicsTier);
     window.removeEventListener('spacefight:viewport-layout', this.handleViewportLayout);
     window.removeEventListener('spacefight:input-settings', this.handleInputSettings);
@@ -1129,13 +1147,32 @@ export class CombatBootstrap extends Component {
     const cargoValue = this.snapshot.navigation.securedCargoValue;
     const kills = this.snapshot.mission.kills;
     const balanceBefore = loadEconomy().starportTickets;
+    const receipt = `${this.snapshot.mission.id}:${this.snapshot.tick}:${this.snapshot.player.score}`;
+    // 高危悬赏：成功撤离 → 收益 ×1.8（用带 bounty 标记的新 receipt 发券，独立幂等）。
+    const payoutBase = bountyPayout(cargoValue, this.bountyActive);
     const balanceAfter = awardStarportTickets(
-      cargoValue,
-      `${this.snapshot.mission.id}:${this.snapshot.tick}:${this.snapshot.player.score}`,
+      payoutBase,
+      this.bountyActive ? `${receipt}:bounty` : receipt,
       kills,
     );
     const gain = balanceAfter.starportTickets - balanceBefore;
     this.nativeHud?.showTicketSettlement(gain);
+    // 远征评级：按真实战绩算 S/A/B/C，计入生涯存档并弹结算面板（王者局后评级）。
+    const score = gradeSortie({
+      kills,
+      cargoValue,
+      wave: this.snapshot.mission.wave,
+      hullRatio: this.snapshot.player.maxHealth > 0 ? this.snapshot.player.health / this.snapshot.player.maxHealth : 0,
+      shieldRatio: this.snapshot.player.maxShield > 0 ? this.snapshot.player.shield / this.snapshot.player.maxShield : 0,
+      bounty: this.bountyActive,
+      extracted: true,
+    });
+    const career = recordSortie(score, {
+      kills, cargoValue, wave: this.snapshot.mission.wave, extracted: true,
+    }, `${receipt}:career`);
+    this.nativeHud?.showSortieRating(score, career.stats, career.unlocked, this.bountyActive);
+    clearBountyStake();
+    this.bountyActive = false;
     // 站内玩法：一趟远征结束推进合约进度（按击杀 / 货值 / 趟数），并刷新交易行情，
     // 让低买高卖的价差随返航变化。只在这里（返航结算）调用一次，绝不放进每帧循环。
     if (this.stationSystem) {
@@ -1165,6 +1202,35 @@ export class CombatBootstrap extends Component {
     });
   }
 
+  /** 远征失败只结算一次：断连胜、评级封顶 B、高危悬赏押金扣 70%（安全箱保底 30%）。 */
+  private settleDefeat(): void {
+    this.defeatSettled = true;
+    const kills = this.snapshot.mission.kills;
+    const cargoValue = this.snapshot.navigation.securedCargoValue;
+    const wave = this.snapshot.mission.wave;
+    const score = gradeSortie({
+      kills, cargoValue, wave,
+      hullRatio: this.snapshot.player.maxHealth > 0 ? this.snapshot.player.health / this.snapshot.player.maxHealth : 0,
+      shieldRatio: this.snapshot.player.maxShield > 0 ? this.snapshot.player.shield / this.snapshot.player.maxShield : 0,
+      bounty: this.bountyActive,
+      extracted: false,
+    });
+    const receipt = `${this.snapshot.mission.id}:${this.snapshot.tick}:defeat`;
+    recordSortie(score, { kills, cargoValue, wave, extracted: false }, `${receipt}:career`);
+    if (this.bountyActive) {
+      const stake = readBountyStake();
+      const loss = bountyLoss(stake);
+      if (loss > 0) {
+        // 押金损失走经济系统的通用扣券，receipt 防重复。
+        spendStarportTickets(loss, `${receipt}:bounty-loss`);
+        this.nativeHud?.showBountyLoss(loss);
+      }
+    }
+    clearBountyStake();
+    this.bountyActive = false;
+    this.nativeHud?.showSortieRating(score, undefined, [], this.bountyActive, false);
+  }
+
   private readonly leaveOutpost = (): void => {
     // 从 3D 站内行走态离港：先收起化身/提示层，恢复正常战斗相机与 HUD。
     if (this.walkActive) this.exitStationWalk();
@@ -1182,6 +1248,9 @@ export class CombatBootstrap extends Component {
       return;
     }
     this.dockedAtOutpost = false;
+    this.defeatSettled = false;
+    // 高危悬赏：押金在下单时已写入，这里读取本趟是否挂单；失败结算会扣押金。
+    this.bountyActive = readBountyStake() > 0;
     // 离港必须解除启动闸门，否则战斗主循环会一直停在暂停分支，
     // 玩家"离港"后游戏仍冻结 —— 表现为进哨站后无法离开太空。
     this.pausedByLaunchGate = false;
@@ -1729,9 +1798,24 @@ export class CombatBootstrap extends Component {
     return locale === 'zh-CN' || locale === 'zh-TW' || locale.startsWith('zh') ? zh : en;
   }
 
+  /** 高危悬赏下单：从星港券里划出押金写入 stake，余额不足则忽略。 */
+  private readonly handleBountyOrder = (event: Event): void => {
+    const detail = (event as CustomEvent<{ stake?: number }>).detail;
+    const stake = Math.max(0, Math.round(Number(detail?.stake) || 0));
+    if (stake <= 0 || this.dockedAtOutpost) return;
+    const balance = loadEconomy().starportTickets;
+    if (stake > balance) return;
+    setBountyStake(stake);
+    this.gameAudio?.ui();
+    dispatchBrowserEvent('spacefight:bounty-ordered', { stake, balance });
+  };
+
   private readonly handleRestart = (): void => {
     this.dockedAtOutpost = false;
     this.returnLatched = false;
+    this.defeatSettled = false;
+    this.bountyActive = false;
+    clearBountyStake();
     this.nativeHud?.clearTicketSettlement();
     // 重新出击必须沿用玩家当前所选任务与装配：旧版 createSimulation() 走默认参数，
     // 原生端恒回落到 salvage + 默认装配，主页却仍显示旧任务名。

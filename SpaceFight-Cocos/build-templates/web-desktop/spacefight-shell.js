@@ -637,6 +637,25 @@
     window.dispatchEvent(new CustomEvent('spacefight:mission-change'));
     enterCombat();
   });
+  /* 高危悬赏开关：下单押 150 券，撤离成功收益 ×1.8，失败只损失 70%（安全箱保底）。 */
+  const bountyToggle = document.getElementById('BountyToggle');
+  let bountyOn = false;
+  bountyToggle?.addEventListener('click', () => {
+    if (!engineReady) return;
+    bountyOn = !bountyOn;
+    const stake = bountyOn ? Number(bountyToggle.dataset.stake || 150) : 0;
+    window.dispatchEvent(new CustomEvent('spacefight:bounty-order', { detail: { stake } }));
+    bountyToggle.setAttribute('aria-pressed', bountyOn ? 'true' : 'false');
+    bountyToggle.textContent = bountyOn ? '高危悬赏 · 已下单' : '高危悬赏 · 关闭';
+  });
+  window.addEventListener('spacefight:bounty-ordered', (event) => {
+    // 引擎确认落单后才锁定 UI；余额不足时引擎不派发此事件，按钮保持原状。
+    bountyOn = true;
+    if (bountyToggle) {
+      bountyToggle.setAttribute('aria-pressed', 'true');
+      bountyToggle.textContent = '高危悬赏 · 已下单';
+    }
+  });
   /* capture 阶段先于原 enterCombat 冒泡监听：每次出击前把浏览器里的任务预设同步进仿真。 */
   launch.addEventListener('click', () => {
     syncMissionChoice();

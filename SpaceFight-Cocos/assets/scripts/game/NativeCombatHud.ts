@@ -31,6 +31,14 @@ import type { CombatSnapshot } from '../core/CombatSimulation';
 import { readinessSummary } from '../core/SortieReadiness';
 import type { SortieReadiness } from '../core/SortieReadiness';
 import {
+  achievementProgress,
+  rankForPoints,
+  type AchievementDef,
+  type CareerStats,
+  type SortieGrade,
+  type SortieScore,
+} from '../core/PilotCareer';
+import {
   BOOST_MODULES,
   ENGINE_MODULES,
   FRAME_CORES,
@@ -51,6 +59,7 @@ import { buyStoreItem, loadEconomy, storePrice, type StoreItemId } from '../core
 import type { StationSystem, StationSave, ContractDef, TradeGoodId, FacilityId, Result } from '../core/StationSystem';
 import { CONTRACTS, TRADE_GOODS, FACILITIES } from '../core/StationSystem';
 import { AUDIO_ENGINE_KEY, AUDIO_SFX_KEY, audioSettingEnabled, toggleAudioSetting } from './GameAudio';
+import { loadCareer } from '../core/PilotCareerStore';
 import {
   movementControlCircle,
   returnControlCircle,
@@ -327,6 +336,11 @@ export class NativeCombatHud implements NativeInputFeedback {
   private outpostPanel: Node | null = null;
   /** 最近一次远征结算发券数；0 表示尚未结算，不显示「本趟 +N」。 */
   private lastTicketGain = 0;
+  /** 本趟结算评级与生涯（前哨面板/主页档案复用，离港清空）。 */
+  private lastSortieScore: SortieScore | null = null;
+  private lastCareer: CareerStats | null = null;
+  private lastUnlocked: AchievementDef[] = [];
+  private lastBountyLoss = 0;
   /** 前哨站「舱内物资」视图：true 时货物读数行改为按五类分组的台账。 */
   private interiorOpen = false;
   /** 新手关实时引导：显示在目标读数行，不弹遮罩、不冻结飞行输入。 */
@@ -974,9 +988,44 @@ export class NativeCombatHud implements NativeInputFeedback {
     this.updateOutpostReadouts();
   }
 
+  /**
+   * 局后评级结算（王者式 MVP 面板）：把本趟 S/A/B/C + 段位进度 + 新成就折进
+   * 前哨面板已有的 tickets 标签（不新增节点，避免 UI 重叠）。
+   */
+  public showSortieRating(
+    score: SortieScore,
+    stats?: CareerStats,
+    unlocked: AchievementDef[] = [],
+    bounty = false,
+    extracted = true,
+  ): void {
+    this.lastSortieScore = score;
+    if (stats) this.lastCareer = stats;
+    this.lastUnlocked = unlocked;
+    this.updateOutpostReadouts();
+    if (this.homeView === 'operations') this.refreshOperationsReadout();
+    const gradeText = this.st(`远征评级 ${score.grade} · 段位积分 +${score.points}`, `SORTIE ${score.grade} · RANK +${score.points}`);
+    nativeTrace(`hud: sortie rating ${gradeText}`);
+    if (!extracted && bounty) this.showBountyLoss(this.lastBountyLoss);
+    for (const achievement of unlocked) {
+      const label = this.locale === 'zh-CN' || this.locale === 'zh-TW' ? achievement.nameZh : achievement.nameEn;
+      this.showCombatFeed(this.st(`成就解锁 · ${label}`, `ACHIEVEMENT · ${label}`), HUD_ACTIVE, 120);
+    }
+  }
+
+  /** 高危悬赏失败扣券提示。 */
+  public showBountyLoss(amount: number): void {
+    this.lastBountyLoss = Math.max(0, Math.round(amount));
+    this.updateOutpostReadouts();
+  }
+
   /** 离港 / 重新出击时清空本趟收益，避免下一趟站内面板沿用上一趟的「+N」。 */
   public clearTicketSettlement(): void {
     this.lastTicketGain = 0;
+    this.lastSortieScore = null;
+    this.lastCareer = null;
+    this.lastUnlocked = [];
+    this.lastBountyLoss = 0;
     this.updateOutpostReadouts();
   }
 
@@ -5317,7 +5366,7 @@ export class NativeCombatHud implements NativeInputFeedback {
       || cargoItems.reduce((total, item) => total + Math.max(0, Number(item.value) || 0), 0);
     const mission = this.text(`home.${this.missionPreset}` as CombatMessageKey);
     const loadout = snapshot?.loadout || this.pendingLoadout;
-    this.homeOpsLabel.string = [
+    const lines: string[] = [
       this.text('home.opsExpeditions', { count: settlements }),
       this.text('home.opsLastHaul', { value: cargoValue }),
       this.text('home.opsTickets', { value: economy.starportTickets }),
@@ -5326,7 +5375,33 @@ export class NativeCombatHud implements NativeInputFeedback {
         ship: this.loadoutName(String(loadout.ship)),
         weapon: this.loadoutName(String(loadout.weapon)),
       }),
-    ].join('\n');
+    ];
+    // 飞行员战绩墙（GTA/王者式可视化成长）：段位进度 + 最佳评级 + 成就进度。
+    // 从生涯存档读取，缺档时 rankForPoints(0) 给见习，绝不编造数字。
+    const career = this.lastCareer ?? loadCareer();
+    const rank = rankForPoints(career.rankPoints);
+    const rankName = this.locale === 'zh-CN' || this.locale === 'zh-TW' ? rank.tier.nameZh : rank.tier.nameEn;
+    const progress = rank.next
+      ? `${Math.floor(rank.ratio * 100)}%`
+      : 'MAX';
+    lines.push(this.st(
+      `段位 ${rankName} · 晋升 ${progress} · 积分 ${career.rankPoints}`,
+      `RANK ${rankName} · ${progress} · PTS ${career.rankPoints}`,
+    ));
+    lines.push(this.st(
+      `最佳评级 ${career.bestGrade || '—'} · 最高波次 ${career.bestWave} · 连续撤离 ${career.bestStreak}`,
+      `BEST ${career.bestGrade || '-'} · WAVE ${career.bestWave} · STREAK ${career.bestStreak}`,
+    ));
+    const nextAchievement = achievementProgress(career).find((entry) => !entry.done);
+    if (nextAchievement) {
+      const name = this.locale === 'zh-CN' || this.locale === 'zh-TW'
+        ? nextAchievement.def.nameZh : nextAchievement.def.nameEn;
+      lines.push(this.st(
+        `下一成就 ${name} · ${nextAchievement.current}/${nextAchievement.def.target}`,
+        `NEXT ${name} · ${nextAchievement.current}/${nextAchievement.def.target}`,
+      ));
+    }
+    this.homeOpsLabel.string = lines.join('\n');
   }
 
   /** 前哨面板：用 syncCombat 缓存的最后一个 snapshot 渲染真实三量 + 星港券，不写死数值。 */
@@ -5344,9 +5419,26 @@ export class NativeCombatHud implements NativeInputFeedback {
     }
     if (this.outpostTicketsLabel) {
       const balance = loadEconomy().starportTickets;
-      this.outpostTicketsLabel.string = this.lastTicketGain > 0
+      const tickets = this.lastTicketGain > 0
         ? this.text('outpost.ticketsGain', { value: balance, gain: this.lastTicketGain })
         : this.text('outpost.tickets', { value: balance });
+      const lines = [tickets];
+      if (this.lastSortieScore) {
+        const grade = this.st(
+          `远征评级 ${this.lastSortieScore.grade} · 段位 +${this.lastSortieScore.points}`,
+          `SORTIE ${this.lastSortieScore.grade} · RANK +${this.lastSortieScore.points}`,
+        );
+        lines.push(grade);
+      }
+      if (this.lastCareer) {
+        const rank = rankForPoints(this.lastCareer.rankPoints);
+        const name = this.locale === 'zh-CN' || this.locale === 'zh-TW' ? rank.tier.nameZh : rank.tier.nameEn;
+        lines.push(this.st(`段位 ${name} · 连续撤离 ${this.lastCareer.streak}`, `RANK ${name} · STREAK ${this.lastCareer.streak}`));
+      }
+      if (this.lastBountyLoss > 0) {
+        lines.push(this.st(`悬赏失败 · 损失 ${this.lastBountyLoss} 券（安全箱保底 30%）`, `BOUNTY FAILED · -${this.lastBountyLoss} (SAFEBOX 30%)`));
+      }
+      this.outpostTicketsLabel.string = lines.join('\n');
     }
   }
 
