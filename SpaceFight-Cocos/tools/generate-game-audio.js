@@ -40,6 +40,8 @@ write('player-hit', 0.3, (t, s) => (random() * 0.35 + Math.sin(2 * Math.PI * 118
 write('pickup', 0.42, (t, s) => (Math.sin(2 * Math.PI * (420 + t * 760) * t) + Math.sin(2 * Math.PI * 840 * t) * 0.24) * 0.35 * decay(t, s, 1.5));
 write('return', 0.8, (t, s) => Math.sin(2 * Math.PI * (180 + t * 190) * t) * 0.34 * decay(t, s, 0.6));
 write('ui-select', 0.09, (t, s) => Math.sin(2 * Math.PI * 520 * t) * 0.3 * decay(t, s, 2.4));
+// 冲刺起手：低频上扫 + 噪声爆点，短促有"被弹出去"的推进感。
+write('boost-burst', 0.34, (t, s) => (Math.sin(2 * Math.PI * (120 + t * 620) * t) * 0.46 + random() * 0.26) * decay(t, s, 1.6));
 write('engine-loop', 2.4, (t) => {
   const edge = Math.min(1, t * 12, (2.4 - t) * 12);
   return (Math.sin(2 * Math.PI * 54 * t) * 0.2 + Math.sin(2 * Math.PI * 108 * t) * 0.07 + random() * 0.035) * edge;

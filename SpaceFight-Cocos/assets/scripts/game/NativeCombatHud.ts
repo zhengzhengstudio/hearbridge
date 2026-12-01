@@ -300,6 +300,12 @@ export class NativeCombatHud implements NativeInputFeedback {
   private hitFeedbackFrames = 0;
   private hitFeedbackLethal = false;
   private combatFeedFrames = 0;
+  /**
+   * 机制首次触发才提示：核心操作（移动/开火/闪避）先进场，
+   * 蓄势 / 完美闪避 / 元素协同 / 冲刺这几张「发现层」卡片只在玩家真的做到时弹一次，
+   * 避免一开局 9 个机制同时糊在屏幕上（yy 的分层露出诉求）。
+   */
+  private readonly shownMechanicTips = new Set<string>();
   private lastCombatEventId = 0;
   private lastTargetId = '';
   private lastTargetHealth = Number.POSITIVE_INFINITY;
@@ -898,6 +904,7 @@ export class NativeCombatHud implements NativeInputFeedback {
       } else if (event.type === 'weapons-swapped') {
         this.showCombatFeed(this.text('feedback.weaponSwap'), HUD_ACTIVE, 54);
       }
+      this.showFirstTimeMechanicTip(event.type);
     }
     if (snapshot.player.pickupsCollected > this.lastPickupCount) {
       this.showCombatFeed(this.text('feedback.cargoRecovered'), HUD_ACTIVE, 60);
@@ -1610,6 +1617,27 @@ export class NativeCombatHud implements NativeInputFeedback {
     this.combatFeedFrames = Math.max(this.combatFeedFrames, frames);
     this.combatFeedLabel.node.setScale(1.12, 1.12, 1);
     tween(this.combatFeedLabel.node).to(0.1, { scale: new Vec3(1, 1, 1) }).start();
+  }
+
+  /**
+   * 发现层提示：每种机制只在玩家第一次真正触发时弹一次，
+   * 之后不再打断战斗。复用 combatFeedLabel，不新增节点。
+   */
+  private showFirstTimeMechanicTip(eventType: string): void {
+    if (this.shownMechanicTips.has(eventType)) return;
+    let message = '';
+    if (eventType === 'boost-burst') {
+      message = this.st('冲刺 · 先顿一下再弹出去', 'Boost · brief pause, then launch');
+    } else if (eventType === 'charge-released') {
+      message = this.st('蓄势完成 · 下一发强化伤害', 'Charge ready · next shot hits harder');
+    } else if (eventType === 'perfect-dodge') {
+      message = this.st('完美闪避 · 敌人变慢，反击强化', 'Perfect dodge · enemies slowed, counter boosted');
+    } else if (eventType === 'synergy') {
+      message = this.st('元素协同 · 接续命中触发反应', 'Element synergy · chained hits trigger reactions');
+    }
+    if (!message) return;
+    this.shownMechanicTips.add(eventType);
+    this.showCombatFeed(message, HUD_CYAN, 96);
   }
 
   private createLoadoutPanel(): void {

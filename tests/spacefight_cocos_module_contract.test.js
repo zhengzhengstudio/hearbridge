@@ -276,3 +276,30 @@ test('武器协同/蓄势闪避/联机僚机：三大玩法新系统全链路已
   assert.match(session, /onUnavailable\?\(reason/, '会话必须有不可用回调');
   assert.match(session, /failedConnections >= WsCoopSession\.MAX_FAILED_CONNECTIONS/, '必须按失败次数判不可用');
 });
+
+test('冲刺手感：5 条原理全链路已接线（起手/晚锁/三重反馈/尾段/擦角）', () => {
+  const feel = readSource(path.join('core', 'BoostFeel.ts'));
+  assert.match(feel, /windupSeconds: 0\.05/, '先停一下必须是 0.05s');
+  assert.match(feel, /directionLockFrames: 5/, '方向晚锁必须是 5 帧');
+  assert.match(feel, /tailSeconds: 0\.15/, '冲完维持必须是 0.15s');
+  assert.match(feel, /shakeSeconds: 0\.2/, '三重反馈震屏必须是 0.2s');
+  assert.match(feel, /cornerAssistPosition/, '墙角让路必须有纯函数实现');
+
+  const sim = readSource(path.join('core', 'CombatSimulation.ts'));
+  assert.match(sim, /type: 'boost-burst'/, '起手必须发 boost-burst 事件供表现层消费');
+  assert.match(sim, /this\.boostStep\.frozen \? 0 : 1/, '起手必须真实冻结位移');
+  assert.match(sim, /cornerAssistPosition\(/, '仿真必须调用擦角让路');
+  assert.match(sim, /boost: boostFeelSnapshot\(this\.boostFeel/, '快照必须暴露冲刺状态');
+
+  const boot = readSource(path.join('game', 'CombatBootstrap.ts'));
+  assert.match(boot, /event\.type === 'boost-burst'/, '镜头必须响应冲刺三重反馈');
+  assert.match(boot, /BOOST_FEEL_TUNING\.shakeSeconds/, '震屏时长必须取自统一参数');
+  assert.match(boot, /haptic\('weapon-heavy'\)/, '手柄强震必须接线');
+
+  const audio = readSource(path.join('game', 'GameAudio.ts'));
+  assert.match(audio, /'boost-burst'/, '冲刺音效 cue 必须接线');
+
+  const hud = readSource(path.join('game', 'NativeCombatHud.ts'));
+  assert.match(hud, /showFirstTimeMechanicTip\(/, 'HUD 必须有机制首次触发提示');
+  assert.match(hud, /shownMechanicTips/, '提示必须去重，每种只弹一次');
+});

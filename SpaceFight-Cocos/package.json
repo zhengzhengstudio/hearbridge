@@ -1,7 +1,7 @@
 {
   "name": "spacefight-cocos",
-  "version": "0.13.53",
-  "build": 117,
+  "version": "0.13.54",
+  "build": 118,
   "private": true,
   "scripts": {
     "build:web:release": "node tools/build-web-release.js",

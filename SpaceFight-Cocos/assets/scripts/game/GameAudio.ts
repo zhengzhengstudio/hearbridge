@@ -4,7 +4,7 @@ import type { CombatEvent, CombatSnapshot } from '../core/CombatSimulation';
 export const AUDIO_SFX_KEY = 'spacefight.audio.sfx.v1';
 export const AUDIO_ENGINE_KEY = 'spacefight.audio.engine.v1';
 
-type Cue = 'pulse-shot' | 'missile-launch' | 'hit-confirm' | 'destroyed' | 'player-hit' | 'pickup' | 'return' | 'ui-select';
+type Cue = 'pulse-shot' | 'missile-launch' | 'hit-confirm' | 'destroyed' | 'player-hit' | 'pickup' | 'return' | 'ui-select' | 'boost-burst';
 
 function enabled(key: string): boolean {
   return sys.localStorage.getItem(key) !== 'off';
@@ -43,7 +43,7 @@ export class GameAudio {
       this.engine.clip = clip;
       if (enabled(AUDIO_ENGINE_KEY)) this.engine.play();
     });
-    for (const cue of ['pulse-shot', 'missile-launch', 'hit-confirm', 'destroyed', 'player-hit', 'pickup', 'return', 'ui-select'] as Cue[]) {
+    for (const cue of ['pulse-shot', 'missile-launch', 'hit-confirm', 'destroyed', 'player-hit', 'pickup', 'return', 'ui-select', 'boost-burst'] as Cue[]) {
       this.load(cue);
     }
   }
@@ -77,7 +77,10 @@ export class GameAudio {
   }
 
   private playEvent(event: CombatEvent, tick: number): void {
-    if (event.type === 'weapon-fired' && event.source === 'player') {
+    if (event.type === 'boost-burst' && event.source === 'player') {
+      // 冲刺起手那一下：低频上扫推进声，和镜头/手柄反馈同一拍。
+      this.play('boost-burst', 0.62);
+    } else if (event.type === 'weapon-fired' && event.source === 'player') {
       this.play(event.weapon === 'missile' || event.weapon === 'torpedo' ? 'missile-launch' : 'pulse-shot', 0.54);
     } else if (event.type === 'hit' && event.source === 'player') {
       if (!event.lethal && tick - this.lastConfirmTick >= 5) {

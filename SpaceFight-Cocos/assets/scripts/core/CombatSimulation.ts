@@ -44,6 +44,14 @@ import type { FlightAttitudeState } from './FlightAttitude';
 import { COMBAT_FEEL, COMBAT_UPGRADES, CombatUpgradeDefinition, ENEMY_TUNING, FLIGHT_TUNING, PICKUP_KINDS, PLAYER_HIT_TUNING, REGION_RULES } from './FlightTuning';
 import type { RegionId, RegionRule } from './FlightTuning';
 import {
+  BOOST_FEEL_TUNING,
+  cornerAssistPosition,
+  createBoostFeelState,
+  stepBoostFeel,
+  boostFeelSnapshot,
+} from './BoostFeel';
+import type { BoostFeelState, BoostPhase, BoostStepResult } from './BoostFeel';
+import {
   FRAME_CORES,
   BOOST_MODULES,
   ENGINE_MODULES,
@@ -290,7 +298,7 @@ export type CombatEventSource = 'player' | 'enemy' | 'world';
 export type CombatEventType = 'hit' | 'destroyed' | 'player-hit' | 'shield-break' | 'wave-start'
   | 'rivalry-start' | 'rivalry-end' | 'ion-storm' | 'supply-drop' | 'weapon-fired' | 'outpost-serviced'
   | 'outpost-service' | 'upgrade-activated' | 'weapons-swapped' | 'device-activated'
-  | 'charge-released' | 'dodge' | 'perfect-dodge' | 'synergy';
+  | 'charge-released' | 'dodge' | 'perfect-dodge' | 'synergy' | 'boost-burst';
 
 export interface CombatEvent {
   readonly id: number;
@@ -416,6 +424,16 @@ export interface CombatSnapshot {
   synergy: {
     triggers: number;
     lastReaction: { id: SynergyReactionId; nameZh: string; nameEn: string } | null;
+  };
+  /** 冲刺手感：起手停顿 / 尾段维持 / 擦角让路，HUD 用来给一次性教学提示 */
+  boost: {
+    phase: BoostPhase;
+    phaseRemaining: number;
+    frozen: boolean;
+    boostActive: boolean;
+    launches: number;
+    cornerAssists: number;
+    directionStillOpen: boolean;
   };
   /** 当前生效的局内强化模块（精英 / Boss 掉落） */
   upgrades: Array<{
@@ -867,6 +885,16 @@ export class CombatSimulation {
   /** 最近一次命中的额外伤害/反应，供本步 HUD 反馈 */
   private lastSynergyBurst: { bonus: number; reaction: SynergyReaction | null } = { bonus: 0, reaction: null };
 
+  /** 冲刺手感状态（起手停顿 / 尾段维持 / 擦角让路，见 BoostFeel） */
+  private boostFeel: BoostFeelState = createBoostFeelState();
+  /** 本步冲刺计算结果，由 simulateFixedStep 写入、updatePlayer 消费 */
+  private boostStep: BoostStepResult = {
+    started: false, frozen: false, boostActive: false,
+    speedRatio: 1, directionStillOpen: false,
+  };
+  /** 擦角让路去抖：同一次贴墙只记一次，离开后复位 */
+  private boostFeelCornerLatch = false;
+
   /**
    * 出战整备：离港时把站内核心/巡检/货运成果折算成持久增益，整趟出击有效。
    * 与掉落式 activeUpgrades 分开存放——整备不倒计时、不进掉落池，返航进站清零。
@@ -1267,6 +1295,7 @@ export class CombatSimulation {
     this.updateCombo(dt);
     this.updateMomentum(command, dt);
     this.decayElementStates(dt);
+    this.updateBoostFeel(command, dt);
     this.updatePlayer(command, dt);
     this.applyRegionRules(dt);
     this.updateWorldEvents(dt);
@@ -1405,6 +1434,28 @@ export class CombatSimulation {
     this.cooldowns.secondary = Math.max(0, this.cooldowns.secondary - dt);
   }
 
+  /**
+   * 冲刺手感推进：在玩家位移之前算好本步阶段。
+   *
+   * 起手那一下发 `boost-burst` 事件，表现层据此做「震屏 + FOV 拉伸 + 手柄强震」
+   * 三重反馈；方向晚锁窗口内 attitude 照常响应玩家输入（本来就是逐帧 step）。
+   */
+  private updateBoostFeel(command: FlightCommand, dt: number): void {
+    // 能量见底时按 boost 不视为有效冲刺，避免空转起手。
+    const held = Boolean(command.boost) && this.player.energy > 1;
+    const result = stepBoostFeel(this.boostFeel, held, dt, BOOST_FEEL_TUNING);
+    this.boostStep = result;
+    if (result.started) {
+      this.combatEvents.push({
+        id: this.nextCombatEventId++,
+        type: 'boost-burst',
+        position: cloneVector(this.player.position),
+        source: 'player',
+        intensity: 'heavy',
+      });
+    }
+  }
+
   private movementForwardVector(): Vector3 {
     const cosPitch = Math.cos(this.player.attitude.aimPitch);
     return {
@@ -1426,7 +1477,9 @@ export class CombatSimulation {
     const inputScale = inputLength > 1 ? 1 / inputLength : 1;
     const throttle = command.throttle * inputScale;
     const strafe = command.strafe * inputScale;
-    const boosting = command.boost && this.player.energy > 1;
+    // 冲刺阶段由 BoostFeel 决定：起手 0.05s 冻结位移、尾段 0.15s 维持 boost 速度。
+    // 不冲刺时 boosting=false，下面所有数值与改造前逐值一致（176 条仿真测试兜底）。
+    const boosting = this.boostStep.boostActive && this.player.energy > 1;
     const hasThrust = Math.abs(throttle) > 0.02 || Math.abs(strafe) > 0.02 || boosting;
 
     // ⚠️ 纵向速度是一阶追赶，不是瞬时值。
@@ -1459,7 +1512,10 @@ export class CombatSimulation {
     const ability = this.abilityEffects();
     // 超频技能提高航速；未激活时倍率为 1，位移与改造前逐值一致。
     // 蓄势减速直接乘最终位移速度：蓄势是主动刹车，立即生效才有"稳住瞄准"的手感。
-    const speed = this.player.speedScale * ability.speed * this.momentumSpeedScale;
+    const speed = this.player.speedScale * ability.speed * this.momentumSpeedScale
+      // 起手 0.05s 位移冻结（视频的「游戏停住了」）：速度照常追赶，
+      // 但这一瞬间不移动，让后面的爆发有对照。非冲刺时为 1，逐值不变。
+      * (this.boostStep.frozen ? 0 : 1);
 
     const forward = this.movementForwardVector();
     const aimYaw = this.player.attitude.aimYaw;
@@ -1492,10 +1548,24 @@ export class CombatSimulation {
     // 取 15 既不会穿模站体，又远小于 60 → 玩家能进圈、能停靠、也能真的贴到站边。
     const collisionRadius = 15;
     if (outpostDistance < collisionRadius) {
-      const scale = collisionRadius / Math.max(0.001, outpostDistance);
-      this.player.position.x = PRIMARY_OUTPOST_POSITION.x + (this.player.position.x - PRIMARY_OUTPOST_POSITION.x) * scale;
-      this.player.position.y = PRIMARY_OUTPOST_POSITION.y + (this.player.position.y - PRIMARY_OUTPOST_POSITION.y) * scale;
-      this.player.position.z = PRIMARY_OUTPOST_POSITION.z + (this.player.position.z - PRIMARY_OUTPOST_POSITION.z) * scale;
+      // 视频第五条「墙角让路」：冲刺中贴墙时留 0.45 容差沿切向滑过，
+      // 普通飞行仍严格夹回半径（assisted=false 走原逻辑，逐值不变）。
+      const slide = cornerAssistPosition(
+        this.player.position,
+        PRIMARY_OUTPOST_POSITION,
+        collisionRadius,
+        BOOST_FEEL_TUNING.cornerTolerance,
+        boosting,
+      );
+      this.player.position = slide.position;
+      if (slide.assisted && !this.boostFeelCornerLatch) {
+        this.boostFeel.cornerAssists += 1;
+        this.boostFeelCornerLatch = true;
+      } else if (!slide.assisted) {
+        this.boostFeelCornerLatch = false;
+      }
+    } else {
+      this.boostFeelCornerLatch = false;
     }
     const energyRate = command.boost
       ? -FLIGHT_TUNING.player.boostEnergyDrain
@@ -2904,6 +2974,7 @@ export class CombatSimulation {
         triggers: this.synergy.triggers,
         lastReaction: this.synergy.lastReaction,
       },
+      boost: boostFeelSnapshot(this.boostFeel, this.boostStep),
       upgrades: this.activeUpgrades.map((active) => {
         const definition = COMBAT_UPGRADES.find(entry => entry.id === active.id);
         return {
@@ -3135,6 +3206,12 @@ export class CombatSimulation {
     this.elementStates.clear();
     this.synergy = createSynergySnapshot();
     this.lastSynergyBurst = { bonus: 0, reaction: null };
+    this.boostFeel = createBoostFeelState();
+    this.boostStep = {
+      started: false, frozen: false, boostActive: false,
+      speedRatio: 1, directionStillOpen: false,
+    };
+    this.boostFeelCornerLatch = false;
     this.activeUpgrades = [];
     // 出战整备只在这一趟出击有效，返航进站即清零，避免下趟离港前满增益残留。
     this.sortieReadiness = computeSortieReadiness(null);
@@ -3233,6 +3310,12 @@ export class CombatSimulation {
     this.elementStates.clear();
     this.synergy = createSynergySnapshot();
     this.lastSynergyBurst = { bonus: 0, reaction: null };
+    this.boostFeel = createBoostFeelState();
+    this.boostStep = {
+      started: false, frozen: false, boostActive: false,
+      speedRatio: 1, directionStillOpen: false,
+    };
+    this.boostFeelCornerLatch = false;
     this.activeUpgrades = [];
     this.projectiles = [];
     this.debris = [];

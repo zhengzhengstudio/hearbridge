@@ -57,6 +57,7 @@ import {
   setBountyStake,
 } from '../core/PilotCareerStore';
 import { COMBAT_FEEL, PLAYER_HIT_TUNING } from '../core/FlightTuning';
+import { BOOST_FEEL_TUNING } from '../core/BoostFeel';
 import { resolveLoadout } from '../core/WeaponCatalog';
 import type { CombatLoadout } from '../core/WeaponCatalog';
 import { awardStarportTickets, grantTickets, loadEconomy, spendStarportTickets } from '../core/PlayerEconomy';
@@ -2649,7 +2650,10 @@ export class CombatBootstrap extends Component {
 
   private dispatchCombatFeedback(snapshot: CombatSnapshot): void {
     if (!this.platform?.capabilities.haptics || snapshot.combatEvents.length === 0) return;
-    if (snapshot.combatEvents.some((event) => event.type === 'shield-break')) {
+    // 冲刺起手优先给强震：三重反馈里手柄那一重，和镜头/音效同拍。
+    if (snapshot.combatEvents.some((event) => event.type === 'boost-burst' && event.source === 'player')) {
+      void this.platform.haptic('weapon-heavy');
+    } else if (snapshot.combatEvents.some((event) => event.type === 'shield-break')) {
       void this.platform.haptic('shield-break');
     } else if (snapshot.combatEvents.some((event) => event.type === 'destroyed' && event.source === 'player')) {
       void this.platform.haptic('weapon-heavy');
@@ -2748,7 +2752,12 @@ export class CombatBootstrap extends Component {
     for (const event of events) {
       if (event.id <= this.lastCameraEventId) continue;
       this.lastCameraEventId = event.id;
-      if (event.type === 'weapon-fired' && event.source === 'player') {
+      if (event.type === 'boost-burst' && event.source === 'player') {
+        // 视频第三条「三重反馈」的镜头一重：起手震屏 0.2s + FOV 外扩，
+        // 配合 GameAudio 的推进声与平台强震，让「那一下」明显有分量。
+        this.applyShake(0.24, 0.32, BOOST_FEEL_TUNING.shakeSeconds);
+        this.punchFov(BOOST_FEEL_TUNING.fovPunch);
+      } else if (event.type === 'weapon-fired' && event.source === 'player') {
         this.applyRecoil(0.16, 0.09);
         this.punchFov(COMBAT_FEEL.fovPunchOnFire);
       } else if (event.type === 'hit' && event.source === 'player') {
