@@ -5,8 +5,8 @@
  * 用户报「启动画面为什么还是 client 57」即此因。
  */
 export const BUILD_INFO = {
-  version: '0.13.55',
-  build: 119,
+  version: '0.13.56',
+  build: 120,
 } as const;
 
 export function buildLabel(): string {

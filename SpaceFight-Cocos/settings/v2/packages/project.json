@@ -1,8 +1,8 @@
 {
   "project": {
     "name": "SpaceFight-Cocos",
-    "version": "0.13.55",
-    "build": 119,
+    "version": "0.13.56",
+    "build": 120,
     "creatorVersion": "3.8.8"
   },
   "__version__": "1.0.6",

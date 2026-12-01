@@ -315,4 +315,8 @@ test('站内自由视角：视角与移动解耦，原地也能转头', () => {
   assert.match(boot, /viewRelativeMove\(this\.walkViewYaw, command\.throttle, command\.strafe\)/, '移动必须相对视角');
   assert.match(boot, /walkCameraPose\(this\.walkCameraMode, this\.walkViewYaw/, '相机必须取独立视角方向而非机头');
   assert.doesNotMatch(boot, /walkOrbitYaw/, '不得残留旧的固定机位偏航');
+
+  const world = readSource(path.join('game', 'WorldStreamer.ts'));
+  assert.match(world, /const candidates = \[base, `\$\{base\}\/outpost`\]/, '站外空间站 GLB 必须多候选加载');
+  assert.doesNotMatch(world, /stations\/outpost\/outpost`, Prefab, \(error => \{[\s\S]{0,200}this\.detailedOutpost = prefab/, '不得残留旧的双层硬编码路径');
 });

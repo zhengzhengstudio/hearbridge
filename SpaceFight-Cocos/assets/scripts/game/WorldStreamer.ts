@@ -305,25 +305,40 @@ export class WorldStreamer {
   }
 
   private loadDetailedOutpost(modelRoot: 'models' | 'models-low'): void {
-    resources.load(`${modelRoot}/stations/outpost/outpost`, Prefab, (error: Error | null, prefab: Prefab) => {
-      if (this.disposed) return;
-      if (error || !prefab) {
+    // 🔴 0.13.56 血泪：原路径是 `${modelRoot}/stations/outpost/outpost`（双层），
+    // 但资源索引里 GLB 是单层 `${modelRoot}/stations/outpost`。加载失败只打一条 warn，
+    // 站外就永远停在青色模块占位几何（用户反复反馈「站外建模卡没了」）。
+    // 改为单层优先 + 双层兜底，与 ShipPresenter / HunyuanStationProps 同款多候选策略。
+    const base = `${modelRoot}/stations/outpost`;
+    const candidates = [base, `${base}/outpost`];
+    const tryLoad = (index: number): void => {
+      if (index >= candidates.length) {
         if (modelRoot === 'models') {
           this.loadDetailedOutpost('models-low');
           return;
         }
-        console.warn('[SpaceFight world] detailed outpost unavailable; keeping modular fallback', error);
+        console.warn('[SpaceFight world] detailed outpost unavailable; keeping modular fallback');
         return;
       }
-      this.detailedOutpost = prefab;
-      // GLB 加载完成时遍历所有已激活的空间站补挂精细外观：
-      // 旧版只刷出生点那一座，其它站永远是青色占位几何（用户反馈「站外建模没了」）。
-      for (const chunk of this.activeChunks.values()) {
-        if (chunk.station.active) {
-          this.updateOutpostExterior(chunk.station, chunk.gridX === 0 && chunk.gridZ === 0);
+      const candidate = candidates[index];
+      resources.load(candidate, Prefab, (error: Error | null, prefab: Prefab) => {
+        if (this.disposed) return;
+        if (error || !prefab) {
+          tryLoad(index + 1);
+          return;
         }
-      }
-    });
+        console.info('[SpaceFight world] detailed outpost loaded:', candidate);
+        this.detailedOutpost = prefab;
+        // GLB 加载完成时遍历所有已激活的空间站补挂精细外观：
+        // 旧版只刷出生点那一座，其它站永远是青色占位几何（用户反馈「站外建模没了」）。
+        for (const chunk of this.activeChunks.values()) {
+          if (chunk.station.active) {
+            this.updateOutpostExterior(chunk.station, chunk.gridX === 0 && chunk.gridZ === 0);
+          }
+        }
+      });
+    };
+    tryLoad(0);
   }
 
   private updateOutpostExterior(station: Node, isApproach: boolean): void {
