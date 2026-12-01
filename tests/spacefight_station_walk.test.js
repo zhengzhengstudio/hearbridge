@@ -14,7 +14,7 @@ const compiledCoreRoot = process.env.SPACEFIGHT_COCOS_COMPILED_CORE;
 assert.ok(compiledCoreRoot, 'Run this suite through npm run test:simulation');
 const {
   StationWalkSystem,
-  orbitDrive, walkHeading,
+  orbitDrive, walkHeading, viewRelativeMove, walkCameraPose,
   STATION_WALK_BOUNDS,
   STATION_WALK_START,
   STATION_WALK_TERMINALS,
@@ -32,6 +32,53 @@ test('turning right then driving forward follows the bow; reversing backs away',
   assert.equal(drive.strafe, .5);
   assert.equal(orbitDrive(Math.PI / 2, -1).strafe, -1);
   assert.deepEqual(walkHeading(.1, 0), walkHeading(1, 0));
+});
+
+test('view-relative move: forward follows the camera yaw, not world -z', () => {
+  // 视角 yaw=0 面向 -z：前进朝 -z，右移朝 +x。
+  const base = viewRelativeMove(0, 1, 0);
+  assert.equal(base.throttle, 1);
+  assert.ok(Math.abs(base.strafe) < 1e-9);
+  const right = viewRelativeMove(0, 0, 1);
+  assert.equal(right.strafe, 1);
+  assert.ok(Math.abs(right.throttle) < 1e-9);
+
+  // 视角右转 90°：前进应变成世界 +x（throttle≈0，strafe=+1）。
+  const turned = viewRelativeMove(Math.PI / 2, 1, 0);
+  assert.ok(Math.abs(turned.throttle) < 1e-9);
+  assert.ok(Math.abs(turned.strafe - 1) < 1e-9);
+
+  // 视角掉头 180°：前进应变成世界 +z（throttle=-1）。
+  const behind = viewRelativeMove(Math.PI, 1, 0);
+  assert.ok(Math.abs(behind.throttle + 1) < 1e-9);
+  assert.ok(Math.abs(behind.strafe) < 1e-9);
+});
+
+test('view-relative move keeps diagonal direction under any yaw', () => {
+  for (const yaw of [0, 0.7, Math.PI / 2, -1.3, Math.PI]) {
+    const move = viewRelativeMove(yaw, 1, 1);
+    const expectedX = Math.sin(yaw) + Math.cos(yaw);
+    assert.ok(Math.abs(move.strafe - expectedX) < 1e-9, `yaw=${yaw} strafe`);
+    assert.ok(Math.abs(move.throttle + (-Math.cos(yaw) + Math.sin(yaw))) < 1e-9, `yaw=${yaw} throttle`);
+  }
+});
+
+test('station camera actually turns with yaw in all three modes (not a fixed angle)', () => {
+  for (const mode of [0, 1, 2]) {
+    const a = walkCameraPose(mode, 0, 0, 0, 0);
+    const b = walkCameraPose(mode, Math.PI / 2, 0, 0, 0);
+    const moved = Math.abs(a.camX - b.camX) + Math.abs(a.camZ - b.camZ)
+      + Math.abs(a.lookX - b.lookX) + Math.abs(a.lookZ - b.lookZ);
+    assert.ok(moved > 1, `mode ${mode}: yaw 90° must move the camera/look direction`);
+  }
+  // 第三人称：原地转头时相机绕到角色侧面，看向点同步旋转。
+  const fwd = walkCameraPose(0, 0, 0, 0, 0);
+  const side = walkCameraPose(0, Math.PI / 2, 0, 0, 0);
+  assert.ok(Math.abs(fwd.camZ - side.camZ) > 1, 'yaw must swing the chase camera around the avatar');
+  // 抬头低头：lookY 随 pitch 抬升，站着不动也能上下看。
+  const level = walkCameraPose(0, 0, 0, 0, 0);
+  const up = walkCameraPose(0, 0, 0.4, 0, 0);
+  assert.ok(up.lookY > level.lookY, 'pitch up must raise the look target');
 });
 
 test('15 and 60 fps cover the same distance, without teleporting after a stall', () => {

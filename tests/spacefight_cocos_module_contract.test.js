@@ -303,3 +303,16 @@ test('冲刺手感：5 条原理全链路已接线（起手/晚锁/三重反馈/
   assert.match(hud, /showFirstTimeMechanicTip\(/, 'HUD 必须有机制首次触发提示');
   assert.match(hud, /shownMechanicTips/, '提示必须去重，每种只弹一次');
 });
+
+test('站内自由视角：视角与移动解耦，原地也能转头', () => {
+  const walk = readSource(path.join('core', 'StationWalkSystem.ts'));
+  assert.match(walk, /export function viewRelativeMove/, '必须有相对视角移动的纯函数');
+  assert.match(walk, /export function walkCameraPose/, '相机位姿必须是可单测的纯函数');
+
+  const boot = readSource(path.join('game', 'CombatBootstrap.ts'));
+  assert.match(boot, /walkViewYaw \+= lookYaw \* WALK_LOOK_YAW_RATE/, '站内必须用 yaw 驱动独立视角');
+  assert.match(boot, /walkViewPitch = Math\.max\(-WALK_PITCH_LIMIT/, '站内必须支持抬头低头');
+  assert.match(boot, /viewRelativeMove\(this\.walkViewYaw, command\.throttle, command\.strafe\)/, '移动必须相对视角');
+  assert.match(boot, /walkCameraPose\(this\.walkCameraMode, this\.walkViewYaw/, '相机必须取独立视角方向而非机头');
+  assert.doesNotMatch(boot, /walkOrbitYaw/, '不得残留旧的固定机位偏航');
+});

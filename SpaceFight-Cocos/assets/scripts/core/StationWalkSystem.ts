@@ -142,6 +142,44 @@ export function orbitDrive(yaw: number, forward: number) {
   return { x, z, strafe: x * forward, throttle: -z * forward };
 }
 
+/**
+ * 把「相对视角」的移动输入转成世界坐标的 strafe/throttle。
+ * yaw=0 面向 -z；forward>0 朝视角前方，strafe>0 朝视角右侧。
+ * 转视角后前进仍朝画面前方，而不是永远朝世界 -z——这是站内自由转头的关键。
+ */
+export function viewRelativeMove(yaw: number, forward: number, strafe: number) {
+  const sin = Math.sin(yaw);
+  const cos = Math.cos(yaw);
+  const worldX = sin * forward + cos * strafe;
+  const worldZ = -cos * forward + sin * strafe;
+  return { x: worldX, z: worldZ, strafe: worldX, throttle: -worldZ };
+}
+
+export interface WalkCameraPose {
+  camX: number; camZ: number; camY: number;
+  lookX: number; lookZ: number; lookY: number;
+  fov: number;
+}
+
+/**
+ * 站内三种机位的相机位姿（相对站点的本地坐标），纯函数便于验证「转视角确实改变镜头」。
+ * yaw=0 面向 -z；pitch 抬头为正。mode: 0=第三人称跟随、1=俯视、2=第一人称。
+ */
+export function walkCameraPose(mode: number, yaw: number, pitch: number, x: number, z: number): WalkCameraPose {
+  const viewX = Math.sin(yaw);
+  const viewZ = -Math.cos(yaw);
+  if (mode === 1) {
+    return { camX: x - viewX * 5.2, camZ: z - viewZ * 5.2, camY: 5.4,
+      lookX: x, lookZ: z, lookY: -1.2, fov: 62 };
+  }
+  if (mode === 2) {
+    return { camX: x + viewX * 0.18, camZ: z + viewZ * 0.18, camY: -0.32 + pitch * 0.6,
+      lookX: x + viewX * 4, lookZ: z + viewZ * 4, lookY: -0.5 + pitch * 3.2, fov: 72 };
+  }
+  return { camX: x - viewX * 2.1, camZ: z - viewZ * 2.1, camY: 1.15 - pitch * 0.8,
+    lookX: x + viewX * 2.4, lookZ: z + viewZ * 2.4, lookY: -0.55 + pitch * 3.2, fov: 68 };
+}
+
 function clamp(value: number, low: number, high: number): number {
   return value < low ? low : value > high ? high : value;
 }

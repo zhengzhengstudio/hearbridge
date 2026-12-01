@@ -69,7 +69,7 @@ import {
 } from '../core/StationSystem';
 import {
   StationWalkSystem,
-  walkFrameTime, walkHeading, orbitDrive,
+  walkFrameTime, viewRelativeMove, walkCameraPose,
   STATION_WALK_START,
   STATION_WALK_BOUNDS,
   STATION_WALK_TERMINALS,
@@ -142,6 +142,11 @@ const { ccclass } = _decorator;
 
 const GRAPHICS_PROMPT_PREFERENCE_KEY = 'spacefight.graphics.prompt.v1';
 const GAMEPAD_CALIBRATION_KEY = 'spacefight.gamepad.v1';
+// 站内自由转视角速率：与飞行 look 轴同语义（command.yaw/pitch 是归一化轴值），
+// 乘 dt 积分。yaw 稍慢于战斗转向，避免舱内近距离转得发晕。
+const WALK_LOOK_YAW_RATE = Math.PI * 2.6;
+const WALK_LOOK_PITCH_RATE = Math.PI * 1.5;
+const WALK_PITCH_LIMIT = 0.42;
 const CAPABILITY_TIMEOUT_MS = 1200;
 
 /** 运行日志存储：原生与网页都走 sys.localStorage，取不到时静默跳过，绝不影响启动。 */
@@ -543,8 +548,13 @@ export class CombatBootstrap extends Component {
    * 不再把镜头硬锁死在单一跟随位，玩家在站内也能转视角。
    */
   private walkCameraMode = 0;
-  /** 俯视机位的偏航角（摇杆水平输入可绕化身旋转视角），弧度。 */
-  private walkOrbitYaw = 0;
+  /**
+   * 站内自由视角偏航（弧度）。与「机头朝向 walkFacing」解耦：
+   * yaw/pitch 来自鼠标/右摇杆/触屏滑动，站着不动也能原地环顾四周；
+   * yaw=0 面向 -z。此前只认移动方向，停下来镜头就锁死一个角度。
+   */
+  private walkViewYaw = 0;
+  private walkViewPitch = 0;
   /** HUD 行走桥接：只读当前状态，HUD 不持有 StationWalkSystem。 */
   private readonly walkBridge: import('../game/NativeCombatHud').WalkHudBridge = {
     isWalking: () => this.walkActive,
@@ -1344,7 +1354,9 @@ export class CombatBootstrap extends Component {
     this.walkFacingX = 0;
     this.walkFacingZ = -1;
     this.walkCameraMode = 0;
-    this.walkOrbitYaw = 0;
+    // 进站默认面向 -z：视角与机头对齐，避免一进来镜头和角色朝向打架。
+    this.walkViewYaw = 0;
+    this.walkViewPitch = 0;
     this.stationWalk.reset();
     this.inputRouter?.releaseAll();
 
@@ -1535,65 +1547,25 @@ export class CombatBootstrap extends Component {
   private updateWalkCamera(): void {
     if (!this.cameraNode || !this.walkAvatar) return;
     const pos = this.stationWalk.position();
-    const facingX = this.walkFacingX;
-    const facingZ = this.walkFacingZ;
     const clampX = (v: number): number => Math.max(STATION_WALK_BOUNDS.minX + 0.1, Math.min(STATION_WALK_BOUNDS.maxX - 0.1, v));
     const clampZ = (v: number): number => Math.max(STATION_WALK_BOUNDS.minZ + 0.1, Math.min(STATION_WALK_BOUNDS.maxZ - 0.1, v));
 
-    let camX: number;
-    let camZ: number;
-    let camY: number;
-    let lookX: number;
-    let lookZ: number;
-    let lookY: number;
-    let fov: number;
+    // 视角方向由 walkViewYaw 独立决定：站着不动也能用鼠标/右摇杆原地环顾。
+    const pose = walkCameraPose(this.walkCameraMode, this.walkViewYaw, this.walkViewPitch, pos.x, pos.z);
 
-    if (this.walkCameraMode === 1) {
-      // 俯视：绕化身旋转（摇杆水平可转 yaw），从上方看清整个舱室布局与 NPC/终端。
-      const radius = 5.2;
-      camX = pos.x - facingX * radius;
-      camZ = pos.z - facingZ * radius;
-      camY = 5.4;
-      lookX = pos.x;
-      lookZ = pos.z;
-      lookY = -1.2;
-      fov = 62;
-    } else if (this.walkCameraMode === 2) {
-      // 驾驶舱第一人称：相机就在化身机头位置，沿朝向看出去。
-      camX = pos.x + facingX * 0.18;
-      camZ = pos.z + facingZ * 0.18;
-      camY = -0.32;
-      lookX = pos.x + facingX * 4;
-      lookZ = pos.z + facingZ * 4;
-      lookY = -0.5;
-      fov = 72;
-    } else {
-      // 第三人称跟随：化身斜后上方，距离收紧到 2.1（旧版 3.9 出舱）。
-      camX = pos.x - facingX * 2.1;
-      camZ = pos.z - facingZ * 2.1;
-      camY = 1.15;
-      lookX = pos.x + facingX * 2.4;
-      lookZ = pos.z + facingZ * 2.4;
-      lookY = -0.55;
-      fov = 68;
-    }
-
-    this.cameraNode.setWorldPosition(this.walkLocal(clampX(camX), clampZ(camZ), camY));
+    this.cameraNode.setWorldPosition(this.walkLocal(clampX(pose.camX), clampZ(pose.camZ), pose.camY));
     this.cameraNode.lookAt(this.walkLocal(
-      Math.max(STATION_WALK_BOUNDS.minX, Math.min(STATION_WALK_BOUNDS.maxX, lookX)),
-      Math.max(STATION_WALK_BOUNDS.minZ, Math.min(STATION_WALK_BOUNDS.maxZ, lookZ)),
-      lookY,
+      Math.max(STATION_WALK_BOUNDS.minX, Math.min(STATION_WALK_BOUNDS.maxX, pose.lookX)),
+      Math.max(STATION_WALK_BOUNDS.minZ, Math.min(STATION_WALK_BOUNDS.maxZ, pose.lookZ)),
+      pose.lookY,
     ));
     const camera = this.cameraNode.getComponent(Camera);
-    if (camera) camera.fov = fov;
+    if (camera) camera.fov = pose.fov;
     if (this.cockpitInterior) this.cockpitInterior.active = false;
   }
 
   private cycleWalkCamera(): void {
     this.walkCameraMode = (this.walkCameraMode + 1) % 3;
-    if (this.walkCameraMode === 1) {
-      this.walkOrbitYaw = Math.atan2(this.walkFacingX, -this.walkFacingZ);
-    }
     const names = [
       this.st('第三人称视角', 'Chase camera'),
       this.st('俯视全局视角', 'Top-down camera'),
@@ -1617,24 +1589,24 @@ export class CombatBootstrap extends Component {
     // 视角键边沿切换机位（战斗里是座舱切换，站内改为三种视角循环），长按不连切。
     if (command.cameraToggle) this.cycleWalkCamera();
 
-    let moveStrafe = command.strafe;
-    let moveThrottle = command.throttle;
-    if (this.walkCameraMode === 1) {
-      // 俯视机位：摇杆水平转视角（yaw），前后照常移动——坦克式操控，看得清也走得动。
-      if (Math.abs(command.strafe) > 0.05) this.walkOrbitYaw += command.strafe * walkFrameTime(deltaTime) * 2.6;
-      const drive = orbitDrive(this.walkOrbitYaw, command.throttle);
-      moveStrafe = drive.strafe;
-      moveThrottle = drive.throttle;
-      this.walkFacingX = drive.x;
-      this.walkFacingZ = drive.z;
-    } else if (Math.abs(command.strafe) > 0.05 || Math.abs(command.throttle) > 0.05) {
-      const facing = walkHeading(command.strafe, -command.throttle);
-      this.walkFacingX = facing.x;
-      this.walkFacingZ = facing.z;
-    }
+    // 鼠标 / 右摇杆 / 触屏滑动自由转视角：站着不动也能原地环顾四周。
+    // yaw/pitch 与飞行 look 同语义（每帧归一化轴增量），乘 dt 积分成角度。
+    const lookDt = walkFrameTime(deltaTime);
+    const lookYaw = Math.max(-4, Math.min(4, command.yaw || 0));
+    const lookPitch = Math.max(-4, Math.min(4, command.pitch || 0));
+    this.walkViewYaw += lookYaw * WALK_LOOK_YAW_RATE * lookDt;
+    this.walkViewPitch = Math.max(-WALK_PITCH_LIMIT,
+      Math.min(WALK_PITCH_LIMIT, this.walkViewPitch + lookPitch * WALK_LOOK_PITCH_RATE * lookDt));
+
+    // 角色朝向跟随视角：转头时模型同步转，第三人称能看到明确的转向反馈。
+    this.walkFacingX = Math.sin(this.walkViewYaw);
+    this.walkFacingZ = -Math.cos(this.walkViewYaw);
+
+    // 移动改为相对视角：前 = 画面前方，右 = 画面右侧（桌面/手柄/触屏同一套输入）。
+    const move = viewRelativeMove(this.walkViewYaw, command.throttle, command.strafe);
     const result = this.stationWalk.step({
-      throttle: moveThrottle,
-      strafe: moveStrafe,
+      throttle: move.throttle,
+      strafe: move.strafe,
       primaryFire: command.primaryFire,
       boost: command.boost,
     }, deltaTime);

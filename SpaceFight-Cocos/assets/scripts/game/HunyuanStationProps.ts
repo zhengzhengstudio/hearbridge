@@ -22,8 +22,13 @@ type Placement = {
 
 // 坐标参考：站内可行走区 x∈[-3.4,3.4]，z∈[-3.2,4.2]，地板 y≈-2，天花板 y≈2。
 // 终端台原始高 1.0，放大到约 1.15 世界高；其余按预览比例与轴向换算。
+//
+// 🔴 0.13.55 血泪：这里原本写的是双层路径 `models/hunyuan/<name>/<name>`，
+// 但 Cocos 资源索引里 GLB 是单层 `models/hunyuan/<name>`（见 ShipPresenter.candidatePaths
+// 的同款处理）。双层路径永远加载失败 → 只打一条 warn → 画面退回程序化方块，
+// 于是「生成了 5 个精模却一个都没出现」。现在统一写单层，并在 load 里做多候选兜底。
 const TERMINAL_PROP: Placement = {
-  prefab: 'models/hunyuan/terminal_console/terminal_console',
+  prefab: 'models/hunyuan/terminal_console',
   finalScale: 1.15,
   euler: [0, 0, 0],
 };
@@ -31,25 +36,25 @@ const TERMINAL_PROP: Placement = {
 const PROPS: readonly Placement[] = [
   TERMINAL_PROP, // 终端台 ×4（contracts/trade/facilities/refit）
   {
-    prefab: 'models/hunyuan/mechanic_robot/mechanic_robot',
+    prefab: 'models/hunyuan/mechanic_robot',
     // 原始躺倒：Z=1.118 是站立高度方向，scale 1.4 → 约 1.6 高
     finalScale: 1.4,
     euler: [-90, 0, 0],
   },
   {
-    prefab: 'models/hunyuan/cargo_crates/cargo_crates',
+    prefab: 'models/hunyuan/cargo_crates',
     // 原始 Z=0.933 是堆叠高度方向
     finalScale: 1.15,
     euler: [-90, 0, 0],
   },
   {
-    prefab: 'models/hunyuan/hangar_gate/hangar_gate',
+    prefab: 'models/hunyuan/hangar_gate',
     // 原始 Z=0.753 立起后是高度。缩到 scale 1.3（约 1 米高），避免糊在第三人称相机前。
     finalScale: 1.3,
     euler: [-90, 0, 0],
   },
   {
-    prefab: 'models/hunyuan/space_fighter/space_fighter',
+    prefab: 'models/hunyuan/space_fighter',
     finalScale: 1.1,
     euler: [0, 0, 0],
   },
@@ -68,28 +73,54 @@ export class HunyuanStationProps {
     this.disabled = value;
   }
 
+  /**
+   * 单个 prefab 的多候选路径：先单层（Cocos 资源索引的真实形态），再双层兜底。
+   * 与 ShipPresenter.candidatePaths 同款思路，避免某一版导出把 GLB 放进同名子目录时漏加载。
+   */
+  private static candidatePaths(path: string): string[] {
+    const candidates = [path];
+    const separator = path.lastIndexOf('/');
+    const directory = separator >= 0 ? path.slice(0, separator) : '';
+    const basename = separator >= 0 ? path.slice(separator + 1) : path;
+    if (directory && directory !== basename) candidates.push(`${path}/${basename}`);
+    return candidates;
+  }
+
   /** 串行加载全部 prefab（Cocos resources 对并发 GLB 场景 prefab 支持不稳），失败跳过。 */
   public load(onDone?: () => void): void {
     if (this.disabled) return;
     const paths = PROPS.map((p) => p.prefab).filter((p, i, a) => a.indexOf(p) === i);
     let index = 0;
+    let loadedCount = 0;
+    const loadPath = (path: string, candidates: string[], cursor: number): void => {
+      if (cursor >= candidates.length) {
+        console.warn('[SpaceFight] hunyuan prefab load failed (all candidates):', path);
+        next();
+        return;
+      }
+      const candidate = candidates[cursor];
+      resources.load(candidate, Prefab, (error: Error | null, prefab: Prefab | null) => {
+        if (error || !prefab) {
+          loadPath(path, candidates, cursor + 1);
+          return;
+        }
+        // map 的 key 必须是最初的规范路径，apply() 里按 spec.prefab 查。
+        this.loaded.set(path, prefab);
+        loadedCount += 1;
+        console.info('[SpaceFight] hunyuan prefab loaded:', candidate);
+        next();
+      });
+    };
     const next = (): void => {
       if (index >= paths.length) {
         this.ready = true;
+        console.info(`[SpaceFight] hunyuan props load done: ${loadedCount}/${paths.length} prefabs`);
         onDone?.();
         return;
       }
       const path = paths[index];
       index += 1;
-      resources.load(path, Prefab, (error: Error | null, prefab: Prefab | null) => {
-        if (error || !prefab) {
-          console.warn('[SpaceFight] hunyuan prefab load failed:', path, JSON.stringify(error));
-        } else {
-          this.loaded.set(path, prefab);
-          console.info('[SpaceFight] hunyuan prefab loaded:', path);
-        }
-        next();
-      });
+      loadPath(path, HunyuanStationProps.candidatePaths(path), 0);
     };
     next();
   }
