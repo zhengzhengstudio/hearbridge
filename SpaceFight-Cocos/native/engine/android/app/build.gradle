@@ -22,7 +22,7 @@ android {
         minSdkVersion PROP_MIN_SDK_VERSION
         targetSdkVersion PROP_TARGET_SDK_VERSION
         versionCode 120
-        versionName "0.13.56"
+        versionName "0.13.57"
         externalNativeBuild {
             cmake {
                 targets "cocos"

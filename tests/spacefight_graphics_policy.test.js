@@ -281,7 +281,8 @@ test('selected tiers create fresh immutable world profiles at exact allocation b
   assert.equal(low.debrisPerChunk.reduce((sum, count) => sum + count, 0), 14);
   assert.equal(low.debrisColliderCount, 4);
   assert.deepEqual(low.debrisCollidersPerChunk, [4]);
-  assert.equal(low.detailedOutpost, false);
+  // 建筑精细度不随阴影档位降级：低画质设备也要看到精细站体，models-low 仅作加载兜底。
+  assert.equal(low.detailedOutpost, true);
   assert.equal(high.activeWorldChunks, 25);
   assert.equal(high.debrisPerChunk.length, 25);
   assert.equal(high.debrisPerChunk.reduce((sum, count) => sum + count, 0), 180);

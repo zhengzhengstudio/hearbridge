@@ -381,10 +381,10 @@ export class WorldStreamer {
       visual.setParent(station);
     }
     visual.active = true;
-    // 精细 GLB 作为增强层叠加在程序化外壳之上，而不是替换：
-    // GLB 在远景有裁剪/加载时序问题，一旦不可见，程序化骨架仍保证站外能看到站点。
-    // 程序化件都在 GLB 内部，缩放后不会穿出 GLB 轮廓；舱内态上面已统一关掉。
-    setFallback(true);
+    // 0.13.57：精细 GLB 加载成功后必须关掉程序化外壳。此前两者叠加显示——
+    // 青色方块骨架盖在精模外面，玩家看到的仍是「低配建模」。GLB 无 LOD 裁剪，
+    // 只有 resources.load 失败时才走上面的 fallback 分支恢复程序化外壳。
+    setFallback(false);
   }
 
   public recycleChunk(chunk: WorldChunk, gridX: number, gridZ: number): void {

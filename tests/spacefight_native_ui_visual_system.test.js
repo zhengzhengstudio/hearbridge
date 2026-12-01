@@ -43,20 +43,32 @@ test('streamed stations have readable modules and low-cost ambient animation', (
   const world = read('SpaceFight-Cocos/assets/scripts/game/WorldStreamer.ts');
   const lowOutpost = path.join(root, 'SpaceFight-Cocos/assets/resources/models-low/stations/outpost.glb');
   const highOutpost = path.join(root, 'SpaceFight-Cocos/assets/resources/models/stations/outpost.glb');
-  for (const outpost of [lowOutpost, highOutpost]) {
-    assert.ok(fs.existsSync(outpost));
-    assert.ok(fs.statSync(outpost).size > 300_000);
-    const outpostBinary = fs.readFileSync(outpost).toString('latin1');
-    for (const marker of ['Outpost_InteriorGeometry', 'supports_visible_interior']) {
-      assert.match(outpostBinary, new RegExp(marker));
+  const glbInfo = (file) => {
+    assert.ok(fs.existsSync(file));
+    const buffer = fs.readFileSync(file);
+    assert.ok(buffer.slice(0, 4).toString() === 'glTF');
+    const jsonLength = buffer.readUInt32LE(12);
+    const json = JSON.parse(buffer.slice(20, 20 + jsonLength).toString('utf8').replace(/\0+\s*$/, ''));
+    let vertices = 0;
+    for (const mesh of json.meshes || []) {
+      for (const primitive of mesh.primitives || []) {
+        vertices += json.accessors[primitive.attributes.POSITION].count;
+      }
     }
+    return { buffer, json, vertices };
+  };
+  const low = glbInfo(lowOutpost);
+  const high = glbInfo(highOutpost);
+  // 低模只作为加载失败兜底；旧 marker 仍要保留，证明它确实是简化版。
+  for (const marker of ['SF_Outpost_LowV2']) {
+    assert.match(low.buffer.toString('latin1'), new RegExp(marker));
   }
-  assert.ok(fs.statSync(highOutpost).size > fs.statSync(lowOutpost).size * 1.05);
-  assert.match(fs.readFileSync(lowOutpost).toString('latin1'), /SF_Outpost_LowV2/);
-  const highBinary = fs.readFileSync(highOutpost).toString('latin1');
-  assert.match(highBinary, /SF_Outpost_HighV2/);
-  assert.match(highBinary, /exterior_shell_only/);
-  assert.match(world, /models\/stations\/outpost\/outpost/);
+  // 0.13.57：高模换成 3D 混元精模（9 万顶点 / 压缩纹理），不再是 1.2 万顶点的低配方块。
+  assert.ok(high.vertices > 50_000, `high-detail outpost has only ${high.vertices} vertices`);
+  assert.ok(high.vertices > low.vertices * 2);
+  assert.ok((high.json.images || []).length > 0);
+  assert.ok(high.json.images.every((image) => image.mimeType === 'image/jpeg'));
+  assert.match(world, /const candidates = \[base, `\$\{base\}\/outpost`\]/, '站外空间站必须多候选加载');
   assert.match(world, /DetailedOutpostGLB/);
   assert.match(world, /fallbackExterior/);
   for (const moduleName of ['DockingArm', 'StationHub', 'StationAntenna', 'Radiator', 'Beacon']) {

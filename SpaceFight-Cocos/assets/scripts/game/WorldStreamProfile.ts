@@ -51,6 +51,9 @@ export function createWorldStreamProfile(
     debrisCollidersPerChunk,
     debrisColliders: colliderBudget > 0,
     debrisColliderCount: colliderBudget,
-    detailedOutpost: graphicsProfile.shadows,
+    // 0.13.57：建筑精细度不能跟着「阴影档位」降级。低画质设备此前被强制推到
+    // models-low 的 7.6K 面站体，玩家看到的就是「低配建模」。站体是单份主实例，
+    // 高模开销可忽略；所有档位一律请求精细站体，models-low 仅作加载失败兜底。
+    detailedOutpost: true,
   });
 }
