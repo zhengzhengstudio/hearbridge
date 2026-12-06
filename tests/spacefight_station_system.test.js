@@ -208,3 +208,39 @@ test('存档持久化：新建实例读回同一份状态', () => {
   const second = new StationSystem(storage, economy);
   assert.deepEqual(second.snapshot(), first.snapshot(), '重启后状态一致');
 });
+
+test('P2 派单闭环：接单即挂单，离港消费一次后清空', () => {
+  const storage = makeStorage();
+  const economy = makeEconomy(1000);
+  const station = new StationSystem(storage, economy);
+  assert.equal(station.activeContract(), null, '初始无挂单');
+  assert.equal(station.acceptContract(CONTRACTS[0].id).ok, true);
+  assert.equal(station.activeContract()?.id, CONTRACTS[0].id, '接单即挂单');
+  const dispatched = station.consumeDispatch();
+  assert.equal(dispatched?.id, CONTRACTS[0].id, '离港消费挂单');
+  assert.equal(station.activeContract(), null, '消费后清空');
+  assert.equal(station.consumeDispatch(), null, '重复消费不再发单');
+  // 挂单持久化
+  station.acceptContract(CONTRACTS[1].id);
+  assert.equal(new StationSystem(storage, economy).activeContract()?.id, CONTRACTS[1].id);
+});
+
+test('P3 内容循环：固定合同领完后按趟滚动补新合同', () => {
+  const storage = makeStorage();
+  const economy = makeEconomy(100000);
+  const station = new StationSystem(storage, economy);
+  // 固定合同尚未领完：不生成滚动合同
+  for (let i = 0; i < 5; i += 1) station.recordTrip({ kills: 20, cargoValue: 500 });
+  assert.equal(station.allContractDefs().length, CONTRACTS.length, '固定合同未领完不滚动');
+  // 接下全部固定合同并领奖（先刷到 ready）
+  for (const c of CONTRACTS) station.acceptContract(c.id);
+  for (let i = 0; i < 10; i += 1) station.recordTrip({ kills: 50, cargoValue: 1000 });
+  for (const c of CONTRACTS) {
+    assert.equal(station.claimContract(c.id).ok, true, `${c.id} 可领奖`);
+  }
+  assert.ok(station.snapshot().loopBatch >= 1, '固定合同领完后批次推进');
+  assert.ok(station.snapshot().rolled.length >= 3, '补充了滚动合同');
+  assert.ok(station.availableContracts().some((c) => c.id.startsWith('loop-')), '滚动合同可接');
+  // 重启后滚动合同仍在
+  assert.equal(new StationSystem(storage, economy).snapshot().rolled.length, station.snapshot().rolled.length);
+});

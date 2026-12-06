@@ -44,6 +44,10 @@ const compilerArguments = [
   path.join(projectRoot, 'assets', 'scripts', 'core', 'CombatMomentum.ts'),
   path.join(projectRoot, 'assets', 'scripts', 'core', 'BoostFeel.ts'),
   path.join(projectRoot, 'assets', 'scripts', 'core', 'CoopSharedLoot.ts'),
+  path.join(projectRoot, 'assets', 'scripts', 'core', 'ExtractionRules.ts'),
+  path.join(projectRoot, 'assets', 'scripts', 'core', 'SquadTactics.ts'),
+  path.join(projectRoot, 'assets', 'scripts', 'core', 'StationDispatch.ts'),
+  path.join(projectRoot, 'assets', 'scripts', 'core', 'ContractLoop.ts'),
 ];
 
 try {
@@ -70,6 +74,7 @@ try {
       path.join(repositoryRoot, 'tests', 'spacefight_boost_feel.test.js'),
       path.join(repositoryRoot, 'tests', 'spacefight_coop_shared_loot.test.js'),
       path.join(repositoryRoot, 'tests', 'spacefight_combat_engagement.test.js'),
+      path.join(repositoryRoot, 'tests', 'spacefight_depth_systems.test.js'),
     ], {
       cwd: repositoryRoot,
       env: {

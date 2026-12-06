@@ -28,6 +28,8 @@ import { EnemyBehaviorSystem } from './EnemyBehaviorSystem';
 import type { EnemyIntentMode, EnemyRole } from './EnemyBehaviorSystem';
 import { LootAndCargoSystem } from './LootAndCargoSystem';
 import type { CargoItem, CargoSnapshot } from './LootAndCargoSystem';
+import { extractionTerms } from './ExtractionRules';
+import { assignSquadFunctions, readoutFor, squadFireRateMultiplier } from './SquadTactics';
 import { resolvePlayerShip } from './ShipCatalog';
 import type { PlayerShipDefinition } from './ShipCatalog';
 import {
@@ -316,6 +318,8 @@ export interface CombatEvent {
   /** 受击强度分级（light / medium / heavy），供 HUD 做差异化反馈 */
   readonly intensity?: 'light' | 'medium' | 'heavy';
   readonly cargoValue?: number;
+  /** P0 残血返航折损的货值（outpost-serviced 事件携带，供 HUD 提示代价） */
+  readonly cargoLostValue?: number;
   /** 星港改装累计次数（outpost-service 事件携带，供 HUD 提示） */
   readonly refitCount?: number;
 }
@@ -456,6 +460,9 @@ export interface CombatSnapshot {
     locked: boolean;
     leadPoint: Vector3;
     leadSeconds: number;
+    /** P1 可读性：选中/锁定目标的威胁优先级（1 最高）。 */
+    threatPriority: number;
+    threatLabel: string;
   } | null;
   enemies: Array<{
     id: string;
@@ -468,6 +475,14 @@ export interface CombatSnapshot {
     intent: EnemyIntentMode;
     telegraph: number;
     faction: EnemyFaction;
+    /** P1 敌人可读性：优先级/形状/颜色，HUD 据此前置标记「先打谁」。 */
+    readout: {
+      priority: number;
+      threat: 'high' | 'medium' | 'low';
+      shape: 'diamond' | 'triangle' | 'square' | 'cross' | 'hex';
+      color: string;
+      labelKey: string;
+    };
   }>;
   projectiles: Array<{
     id: string;
@@ -497,6 +512,14 @@ export interface CombatSnapshot {
     upgradeId?: string;
   }>;
   cargo: CargoSnapshot;
+  /** P0 失败代价：当前船体档位与残血撤离提示（只读，不改动任何战斗数值）。 */
+  extraction: {
+    hullRatio: number;
+    tier: 'healthy' | 'damaged' | 'critical';
+    keepRatio: number;
+    lostValueIfReturn: number;
+    canEmergencyExtract: boolean;
+  };
   navigation: {
     outpostRange: number;
     canDock: boolean;
@@ -1873,6 +1896,13 @@ export class CombatSimulation {
   }
 
   private updateEnemies(dt: number): void {
+    // P1 编队配合：支援机在场时整队射速提升；拆掉支援机立刻回落，给「先打谁」机制回报。
+    // 无支援机时倍率恒为 1，战斗数值与历史逐值一致。
+    const squadAssignments = assignSquadFunctions(
+      this.enemies.filter((enemy) => enemy.health > 0).map((enemy) => ({ id: enemy.id, role: enemy.role })),
+      this.seed,
+    );
+    const squadFireRate = squadFireRateMultiplier(squadAssignments);
     const simultaneousAttackers = Math.min(3, 2 + Math.floor(this.wave / 4));
     const playerAttackers = new Set(
       this.enemies
@@ -1946,7 +1976,7 @@ export class CombatSimulation {
         z: (enemy.position.z - previousPosition.z) / dt,
       } : { x: 0, y: 0, z: 0 };
 
-      enemy.fireCooldown -= dt * jamFireRate * decoySpeed * slowFireScale;
+      enemy.fireCooldown -= dt * jamFireRate * decoySpeed * slowFireScale * squadFireRate;
       enemy.ramCooldown = Math.max(0, enemy.ramCooldown - dt);
       enemy.telegraphElapsed += dt;
       if (trainingProtected && !rival) continue;
@@ -2997,6 +3027,7 @@ export class CombatSimulation {
         intent: enemy.intent,
         telegraph: rounded(enemy.telegraphElapsed),
         faction: enemy.faction,
+        readout: readoutFor(enemy.role),
       })),
       projectiles: this.projectiles.map((projectile) => ({
         id: projectile.id,
@@ -3030,6 +3061,20 @@ export class CombatSimulation {
         upgradeId: pickup.upgradeId,
       })),
       cargo: this.cargo.snapshot(),
+      extraction: (() => {
+        const hullRatio = this.player.maxHealth > 0 ? this.player.health / this.player.maxHealth : 0;
+        const cargoValue = this.cargo.snapshot().items.reduce(
+          (sum, item) => sum + Math.max(0, item.value ?? 0), 0,
+        );
+        const terms = extractionTerms(hullRatio, cargoValue, this.wave, false);
+        return {
+          hullRatio: rounded(hullRatio),
+          tier: terms.tier,
+          keepRatio: terms.keepRatio,
+          lostValueIfReturn: rounded(terms.lostValue),
+          canEmergencyExtract: terms.canEmergencyExtract,
+        };
+      })(),
       navigation: {
         outpostRange: rounded(distance(this.player.position, PRIMARY_OUTPOST_POSITION)),
         canDock: !this.docked && distance(this.player.position, PRIMARY_OUTPOST_POSITION) <= OUTPOST_DOCKING_RADIUS,
@@ -3172,6 +3217,8 @@ export class CombatSimulation {
       locked: selected === aimedTarget,
       leadPoint: snapshotVector(lead.point),
       leadSeconds: rounded(lead.seconds),
+      threatPriority: readoutFor(selected.role).priority,
+      threatLabel: readoutFor(selected.role).labelKey,
     };
   }
 
@@ -3225,7 +3272,11 @@ export class CombatSimulation {
     this.worldEventRemaining = 0;
     this.resetDeviceAbility();
     // 触发一次货物结算（settle 后货舱清空，重复返航不会重复计入/发券）。
-    const settlement = this.cargo.settleExpedition('returned');
+    // P0 失败代价：残血返航按船体档位折货，让「见好就收」与「再贪一波」成为真实取舍。
+    // 满血（keepRatio=1）时与历史逐值一致，老存档与既有测试不受影响。
+    const hullRatio = this.player.maxHealth > 0 ? this.player.health / this.player.maxHealth : 0;
+    const keepRatio = extractionTerms(hullRatio, 0, this.wave, false).keepRatio;
+    const settlement = this.cargo.settleExpedition('returned', keepRatio);
     this.securedCargoValue = settlement.keptValue;
     this.combatEvents.push({
       id: this.nextCombatEventId++,
@@ -3233,6 +3284,7 @@ export class CombatSimulation {
       position: cloneVector(PRIMARY_OUTPOST_POSITION),
       source: 'world',
       cargoValue: settlement.keptValue,
+      cargoLostValue: settlement.lostValue,
     });
     return this.snapshot();
   }

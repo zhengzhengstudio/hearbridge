@@ -63,10 +63,10 @@ import type { CombatLoadout } from '../core/WeaponCatalog';
 import { awardStarportTickets, grantTickets, loadEconomy, spendStarportTickets } from '../core/PlayerEconomy';
 import {
   StationSystem,
-  CONTRACTS,
   TRADE_GOODS,
   FACILITIES,
 } from '../core/StationSystem';
+import { CONTRACT_ROUTE, type DispatchPreset } from '../core/StationDispatch';
 import {
   StationWalkSystem,
   walkFrameTime, viewRelativeMove, walkCameraPose,
@@ -1099,7 +1099,22 @@ export class CombatBootstrap extends Component {
     return {
       snapshot: () => system.snapshot(),
       tickets: () => loadEconomy().starportTickets,
-      acceptContract: (id) => system.acceptContract(id),
+      acceptContract: (id) => {
+        const result = system.acceptContract(id);
+        // P2 站内派单闭环：接单即锁定本趟出击航线（接护送单→飞护送、清剿单→飞猎杀、货运单→飞打捞）。
+        // 只改选中的预设与浏览器 dataset，不重置仿真，保留站内损伤/整备状态；离港/重新出击即按此航线。
+        if (result.ok) {
+          const def = system.allContractDefs().find((c) => c.id === id);
+          if (def) {
+            const route = CONTRACT_ROUTE[def.kind] as MissionPreset;
+            this.currentMissionPreset = route;
+            const dataset = browserDataset();
+            if (dataset) dataset.missionPreset = route;
+            this.nativeHud?.showContractDispatch?.(def.kind, route);
+          }
+        }
+        return result;
+      },
       claimContract: (id) => system.claimContract(id),
       buy: (good, qty) => system.buy(good, qty),
       sell: (good, qty) => system.sell(good, qty),
@@ -1110,7 +1125,7 @@ export class CombatBootstrap extends Component {
         if (result.ok) this.pendingCalibrationShield += system.shieldCapacityBonus() - before;
         return result;
       },
-      contractDefs: () => CONTRACTS,
+      contractDefs: () => system.allContractDefs(),
       tradeGoods: () => TRADE_GOODS,
       facilityDefs: () => FACILITIES,
       market: () => system.market(),

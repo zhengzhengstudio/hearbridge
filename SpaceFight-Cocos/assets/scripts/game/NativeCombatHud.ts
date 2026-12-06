@@ -858,8 +858,13 @@ export class NativeCombatHud implements NativeInputFeedback {
       const target = snapshot.target?.locked ? snapshot.target : null;
       const health = target ? Math.max(0, target.health / target.maxHealth) : 0;
       const segments = target ? Math.max(0, Math.min(10, Math.ceil(health * 10))) : 0;
+      // P1 可读性：高威胁目标（支援机/轰炸机/精英）在锁定框上前置「先打」标记，
+      // 让玩家一眼确认「先打谁」，而不是对着一群同名敌机猜。
+      const priorityMark = target && target.threatPriority <= 2
+        ? this.st('[先打] ', '[KILL FIRST] ')
+        : '';
       this.targetLabel.string = target
-        ? this.text('target.locked', {
+        ? priorityMark + this.text('target.locked', {
           kind: this.text(`target.role.${target.role}` as CombatMessageKey),
           bar: `${'■'.repeat(segments)}${'□'.repeat(10 - segments)}`,
           current: Math.ceil(target.health),
@@ -867,7 +872,7 @@ export class NativeCombatHud implements NativeInputFeedback {
           range: this.text('target.range', { range: Math.round(target.range) }),
         })
         : this.text('target.none');
-      this.targetLabel.color = target ? HUD_ACTIVE : HUD_WHITE;
+      this.targetLabel.color = target && target.threatPriority <= 2 ? HUD_RED : (target ? HUD_ACTIVE : HUD_WHITE);
       this.traceSyncStage('target health');
       this.drawTargetHealth(target?.health || 0, target?.maxHealth || 1, Boolean(target));
       this.lastTargetId = target?.id || '';
@@ -903,6 +908,12 @@ export class NativeCombatHud implements NativeInputFeedback {
         this.showCombatFeed(this.text('feedback.supplyDrop'), HUD_ACTIVE, 90);
       } else if (event.type === 'weapons-swapped') {
         this.showCombatFeed(this.text('feedback.weaponSwap'), HUD_ACTIVE, 54);
+      } else if (event.type === 'outpost-serviced' && (event.cargoLostValue ?? 0) > 0) {
+        // P0：残血返航的折损必须让玩家看见，否则「贪战 vs 保命」没有反馈。
+        this.showCombatFeed(
+          this.st(`带伤返航 · 货物折损 ${Math.round(event.cargoLostValue ?? 0)}`, `Damaged extraction · cargo loss ${Math.round(event.cargoLostValue ?? 0)}`),
+          HUD_RED, 120,
+        );
       }
       this.showFirstTimeMechanicTip(event.type);
     }
@@ -1025,6 +1036,28 @@ export class NativeCombatHud implements NativeInputFeedback {
   public showBountyLoss(amount: number): void {
     this.lastBountyLoss = Math.max(0, Math.round(amount));
     this.updateOutpostReadouts();
+  }
+
+  /**
+   * P2 站内派单：接单后提示本趟航线已按合同锁定（接什么单→飞什么航线）。
+   * kind/preset 用字符串，避免 game 层再引入 core 类型耦合。
+   */
+  public showContractDispatch(kind: string, preset: string): void {
+    const zh: Record<string, string> = {
+      escort: '护送', purge: '清剿', delivery: '货运',
+      hunt: '猎杀', salvage: '打捞', assault: '突击', defense: '守点', survive: '生存',
+    };
+    const en: Record<string, string> = {
+      escort: 'Escort', purge: 'Purge', delivery: 'Delivery',
+      hunt: 'Hunt', salvage: 'Salvage', assault: 'Assault', defense: 'Defense', survive: 'Survive',
+    };
+    const kZh = zh[kind] ?? kind;
+    const pZh = zh[preset] ?? preset;
+    this.showCombatFeed(
+      this.st(`已接${kZh}委托 · 本趟航线：${pZh}`, `${zh[kind] ?? kind} contract · Route: ${en[preset] ?? preset}`),
+      HUD_ACTIVE, 150,
+    );
+    nativeTrace(`hud: contract dispatch ${kind} -> ${preset}`);
   }
 
   /** 离港 / 重新出击时清空本趟收益，避免下一趟站内面板沿用上一趟的「+N」。 */

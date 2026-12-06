@@ -154,10 +154,22 @@ export class LootAndCargoSystem {
     this.items.length = 0;
   }
 
-  public settleExpedition(outcome: ExpeditionOutcome): ExpeditionSettlement {
+  /**
+   * 结算一趟远征的货物。
+   * @param keepRatio 返航保留比例（0~1）。默认 1 = 全部保留，与历史逐值一致；
+   *   残血返航时由 ExtractionRules 传入较低比例，受保护物品永远保留。
+   */
+  public settleExpedition(outcome: ExpeditionOutcome, keepRatio = 1): ExpeditionSettlement {
+    const ratio = Math.min(1, Math.max(0, Number.isFinite(keepRatio) ? keepRatio : 1));
     const kept: CargoItem[] = [];
     const lost: CargoItem[] = [];
     for (const item of this.items) {
+      if (outcome === 'returned' && !isProtected(item) && ratio < 1) {
+        // 确定性抽样：同一批货 + 同一比例结果可复现，避免随机读档货值跳变。
+        const roll = (hash32(item.id) % 1000) / 1000;
+        (roll < ratio ? kept : lost).push(cloneItem(item));
+        continue;
+      }
       const destination = outcome === 'returned' || isProtected(item) ? kept : lost;
       destination.push(cloneItem(item));
     }

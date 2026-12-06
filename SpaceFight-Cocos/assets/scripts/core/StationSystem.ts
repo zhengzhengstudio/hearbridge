@@ -10,6 +10,8 @@
  * 通过本模块驱动四个面板，后续加深度玩法只需扩展这里的数据与规则。
  */
 
+import { currentBatch, rollContracts, shouldRefresh, type RolledContract } from './ContractLoop';
+
 const STORAGE_KEY = 'spacefight.station.v1';
 /** 设施从未领过券的哨兵值：保证首次互动必定过冷却。 */
 const FACILITY_NEVER = -999;
@@ -93,6 +95,12 @@ export interface StationSave {
   /** 返航趟数计数器，任务交付与设施冷却共用。 */
   readonly trips: number;
   readonly transactionSequence: number;
+  /** P2 站内派单：当前挂单合同 id（接单后决定下一趟航线）。 */
+  readonly activeContractId: string | null;
+  /** P3 内容循环：已滚动生成的合同（固定合同领完后补充）。 */
+  readonly rolled: readonly import('./ContractLoop').RolledContract[];
+  /** P3 内容循环：最近一次滚动批次。 */
+  readonly loopBatch: number;
 }
 
 export interface StationStorage {
@@ -136,6 +144,9 @@ export function defaultStationSave(): StationSave {
     refitBest: 0,
     trips: 0,
     transactionSequence: 0,
+    activeContractId: null,
+    rolled: [],
+    loopBatch: 0,
   };
 }
 
@@ -147,6 +158,28 @@ function finite(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+/** P3：复原滚动合同存档，逐字段校验，损坏项剔除。 */
+function parseRolledContracts(raw: unknown): import('./ContractLoop').RolledContract[] {
+  if (!Array.isArray(raw)) return [];
+  const kinds = new Set(['escort', 'purge', 'delivery']);
+  const result: import('./ContractLoop').RolledContract[] = [];
+  for (const item of raw) {
+    if (!item || typeof item.id !== 'string' || !item.id.startsWith('loop-')) continue;
+    if (!kinds.has(item.kind)) continue;
+    result.push({
+      id: item.id,
+      kind: item.kind,
+      goal: Math.max(1, Math.floor(finite(item.goal, 1))),
+      reward: Math.max(0, Math.floor(finite(item.reward, 0))),
+      titleKey: typeof item.titleKey === 'string' ? item.titleKey : 'station.contract.loop.title',
+      descKey: typeof item.descKey === 'string' ? item.descKey : 'station.contract.purge.desc',
+      bounty: item.bounty === true,
+      batch: Math.max(0, Math.floor(finite(item.batch, 0))),
+    });
+  }
+  return result;
+}
+
 /** 从存档 JSON 复原，字段缺失/损坏时逐项回退默认值，保证老存档可平滑升级。 */
 export function parseStationSave(raw: string | null): StationSave {
   if (!raw) return defaultStationSave();
@@ -154,7 +187,9 @@ export function parseStationSave(raw: string | null): StationSave {
     const parsed = JSON.parse(raw) as Partial<StationSave>;
     const holdings = emptyHoldings();
     for (const good of TRADE_GOODS) holdings[good.id] = Math.max(0, Math.floor(finite(parsed.holdings?.[good.id], 0)));
-    const validContractIds = new Set(CONTRACTS.map((c) => c.id));
+    // P3：先复原滚动合同，再把它们的 id 并入合法集合，保证老存档（无 rolled）平滑升级。
+    const rolled = parseRolledContracts(parsed.rolled);
+    const validContractIds = new Set([...CONTRACTS.map((c) => c.id), ...rolled.map((c) => c.id)]);
     const contracts = (parsed.contracts || [])
       .filter((p) => p && validContractIds.has(p.id))
       .map((p) => ({
@@ -176,6 +211,10 @@ export function parseStationSave(raw: string | null): StationSave {
       refitBest: clamp(Math.floor(finite(parsed.refitBest, 0)), 0, 100),
       trips: Math.max(0, Math.floor(finite(parsed.trips, 0))),
       transactionSequence: Math.max(0, Math.floor(finite(parsed.transactionSequence, 0))),
+      activeContractId: typeof parsed.activeContractId === 'string' && parsed.activeContractId.length > 0
+        ? parsed.activeContractId : null,
+      rolled,
+      loopBatch: Math.max(0, Math.floor(finite(parsed.loopBatch, 0))),
     };
   } catch (_) {
     return defaultStationSave();
@@ -215,14 +254,19 @@ export class StationSystem {
 
   // ---------- 任务板 ----------
 
+  /** 固定合同 + P3 滚动合同的并集，是任务板的数据源。 */
+  public allContractDefs(): readonly ContractDef[] {
+    return [...CONTRACTS, ...this.state.rolled];
+  }
+
   /** 当前可接任务（未接、未领奖）。 */
   public availableContracts(): readonly ContractDef[] {
     const known = new Set([...this.state.contracts.map((c) => c.id), ...this.state.claimed]);
-    return CONTRACTS.filter((c) => !known.has(c.id));
+    return this.allContractDefs().filter((c) => !known.has(c.id));
   }
 
   public acceptContract(id: string): Result {
-    const def = CONTRACTS.find((c) => c.id === id);
+    const def = this.allContractDefs().find((c) => c.id === id);
     if (!def) return { ok: false, reason: 'unknown-contract' };
     if (this.state.contracts.some((c) => c.id === id) || this.state.claimed.includes(id)) {
       return { ok: false, reason: 'already-accepted' };
@@ -230,6 +274,8 @@ export class StationSystem {
     this.state = {
       ...this.state,
       contracts: [...this.state.contracts, { id, progress: 0, status: 'active' }],
+      // P2：接单即挂单，离港时据此决定本趟航线（走廊终端选择 → 出击内容）。
+      activeContractId: id,
     };
     this.persist();
     return { ok: true };
@@ -242,7 +288,7 @@ export class StationSystem {
   public recordTrip(run: RunProgress): void {
     const progress = this.state.contracts.map((c) => {
       if (c.status !== 'active') return c;
-      const def = CONTRACTS.find((d) => d.id === c.id);
+      const def = this.allContractDefs().find((d) => d.id === c.id);
       if (!def) return c;
       const delta = def.kind === 'purge' ? Math.max(0, run.kills)
         : def.kind === 'delivery' ? Math.max(0, run.cargoValue)
@@ -250,13 +296,42 @@ export class StationSystem {
       const next = c.progress + delta;
       return { ...c, progress: next, status: next >= def.goal ? 'ready' as ContractStatus : 'active' as ContractStatus };
     });
-    this.state = { ...this.state, contracts: progress, trips: this.state.trips + 1 };
+    const trips = this.state.trips + 1;
+    this.state = { ...this.state, contracts: progress, trips };
+    // P3 内容循环：固定合同全部领完后，按趟数滚动补充新合同，驱动「下一趟为什么去」。
+    this.refreshContractLoop(trips);
     this.persist();
+  }
+
+  /** 固定合同是否全部领完（claimed + 已领状态都算消耗掉）。 */
+  private fixedContractsExhausted(): boolean {
+    return CONTRACTS.every((c) => this.state.claimed.includes(c.id));
+  }
+
+  /**
+   * P3 滚动刷新：批次推进时生成一批新合同；已存在同批次 id 时跳过，保证幂等。
+   * 固定合同尚未领完时不生成，保留新手引导节奏。
+   */
+  private refreshContractLoop(trips: number): void {
+    if (!this.fixedContractsExhausted()) return;
+    if (!shouldRefresh(this.state.loopBatch, trips, true)) return;
+    const batch = currentBatch(trips, true);
+    const existingIds = new Set([...this.state.contracts.map((c) => c.id), ...this.state.claimed, ...this.state.rolled.map((c) => c.id)]);
+    const fresh = rollContracts(this.state.priceSeed, batch).filter((c) => !existingIds.has(c.id));
+    if (fresh.length === 0) {
+      this.state = { ...this.state, loopBatch: batch };
+      return;
+    }
+    this.state = {
+      ...this.state,
+      rolled: [...this.state.rolled, ...fresh],
+      loopBatch: batch,
+    };
   }
 
   public claimContract(id: string): Result {
     const current = this.state.contracts.find((c) => c.id === id);
-    const def = CONTRACTS.find((c) => c.id === id);
+    const def = this.allContractDefs().find((c) => c.id === id);
     if (!current || !def) return { ok: false, reason: 'unknown-contract' };
     if (current.status !== 'ready') return { ok: false, reason: 'not-ready' };
     if (!this.economy.grantTickets(def.reward, this.nextReceipt('contract'))) {
@@ -267,8 +342,37 @@ export class StationSystem {
       contracts: this.state.contracts.map((c) => (c.id === id ? { ...c, status: 'claimed' as ContractStatus } : c)),
       claimed: [...this.state.claimed, id],
     };
+    // P3：领完最后一批合同时立刻补下一批，让「交付→新委托」循环即时可见，不必等下一次返航。
+    this.refreshContractLoop(this.state.trips);
     this.persist();
     return { ok: true, value: def.reward };
+  }
+
+  // ---------- P2 站内派单闭环 ----------
+
+  /** 当前挂单合同（未接单返回 null）。 */
+  public activeContract(): ContractDef | null {
+    if (!this.state.activeContractId) return null;
+    return this.allContractDefs().find((c) => c.id === this.state.activeContractId) ?? null;
+  }
+
+  /**
+   * 离港消费挂单：返回本趟合同，并清空挂单（一趟只能挂一单）。
+   * CombatBootstrap 据此选择出击任务预设，让「在任务板接什么单」直接决定「飞什么航线」。
+   */
+  public consumeDispatch(): ContractDef | null {
+    const contract = this.activeContract();
+    if (!contract) return null;
+    this.state = { ...this.state, activeContractId: null };
+    this.persist();
+    return contract;
+  }
+
+  /** 取消挂单（改接别的单时先清）。 */
+  public clearDispatch(): void {
+    if (!this.state.activeContractId) return;
+    this.state = { ...this.state, activeContractId: null };
+    this.persist();
   }
 
   // ---------- 交易终端 ----------
