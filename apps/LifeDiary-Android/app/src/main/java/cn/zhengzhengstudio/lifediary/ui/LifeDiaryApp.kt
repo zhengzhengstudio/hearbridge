@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -99,10 +100,10 @@ fun LifeDiaryApp(passportManager: PassportManager) {
         runCatching { UpdateChecker(context as Activity).check() }.onSuccess { pendingUpdate = it }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().imePadding()) {
         LifeDiaryShell(selected, { selected = it }) {
             when (selected) {
-                    LifeDestination.Today -> TodayScreen(onSave = { scope.launch { repository.save(it) } }, pendingCount = when (val state = syncState) { is SyncState.Pending -> state.count; is SyncState.Failed -> state.count; SyncState.Synced -> 0 })
+                    LifeDestination.Today -> TodayScreen(onSave = { repository.save(it) }, pendingCount = when (val state = syncState) { is SyncState.Pending -> state.count; is SyncState.Failed -> state.count; SyncState.Synced -> 0 })
                     LifeDestination.Diary -> DiaryScreen(entries, passportState is PassportState.SignedIn) { entry -> scope.launch {
                         runCatching { api.publish(entry.body, entry.id, minorModeEnabled) }
                             .onSuccess { refreshCommunity() }.onFailure { community = LoadState.Error(it.message ?: "发布失败") }
@@ -158,10 +159,12 @@ fun LifeDiaryApp(passportManager: PassportManager) {
 private fun loadHealth(context: Context): HealthSettings {
     val prefs = context.getSharedPreferences("health_settings", Context.MODE_PRIVATE)
     return HealthSettings(mode = runCatching { HealthMode.valueOf(prefs.getString("mode", HealthMode.None.name)!!) }.getOrDefault(HealthMode.None),
+        lastPeriodStart = prefs.getLong("period", 0).takeIf { it > 0 }, averageCycleDays = prefs.getInt("cycle", 28),
         painToday = prefs.getInt("pain", 0), smokeFreeSince = prefs.getLong("smoke", 0).takeIf { it > 0 })
 }
 private fun saveHealth(context: Context, value: HealthSettings) {
     context.getSharedPreferences("health_settings", Context.MODE_PRIVATE).edit().putString("mode", value.mode.name)
+        .putLong("period", value.lastPeriodStart ?: 0).putInt("cycle", value.averageCycleDays)
         .putInt("pain", value.painToday).putLong("smoke", value.smokeFreeSince ?: 0).apply()
 }
 private suspend fun checkUpdate(activity: Activity, found: (UpdateInfo?) -> Unit, status: (String) -> Unit) {
@@ -193,7 +196,7 @@ private fun LifeMinorOverlay(
                 Spacer(modifier = Modifier.height(12.dp))
                 Text("仍可随时在这里恢复", style = MaterialTheme.typography.bodySmall)
                 Spacer(modifier = Modifier.height(20.dp))
-                Button(onClick = onEnable, modifier = Modifier.fillMaxWidth()) {
+                LifePaperButton(onClick = onEnable, modifier = Modifier.fillMaxWidth()) {
                     Text("启用未成年人模式")
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -227,7 +230,7 @@ private fun LifeUpdateOverlay(
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(info.notes)
                 Spacer(modifier = Modifier.height(20.dp))
-                Button(onClick = onInstall, modifier = Modifier.fillMaxWidth()) {
+                LifePaperButton(onClick = onInstall, modifier = Modifier.fillMaxWidth()) {
                     Text("立即安装")
                 }
                 Spacer(modifier = Modifier.height(4.dp))

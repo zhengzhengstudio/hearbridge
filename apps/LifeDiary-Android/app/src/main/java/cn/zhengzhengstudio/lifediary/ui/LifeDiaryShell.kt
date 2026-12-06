@@ -1,6 +1,8 @@
 package cn.zhengzhengstudio.lifediary.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,11 +14,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.zhengzhengstudio.lifediary.navigation.LifeDestination
 
@@ -26,48 +31,56 @@ fun LifeDiaryShell(
     onSelect: (LifeDestination) -> Unit,
     content: @Composable () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) { content() }
+    val screenState = rememberSaveableStateHolder()
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            screenState.SaveableStateProvider(selected.name, content)
+        }
         LifeDiaryNavBar(selected = selected, onSelect = onSelect)
     }
 }
 
 @Composable
 private fun LifeDiaryNavBar(selected: LifeDestination, onSelect: (LifeDestination) -> Unit) {
-    Surface(
-        tonalElevation = 0.dp,
-        shadowElevation = 4.dp,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
     ) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            modifier = Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp),
         ) {
             LifeDestination.entries.forEach { dest ->
-                LifeNavItem(dest = dest, active = dest == selected, onClick = { onSelect(dest) })
+                LifeNavItem(dest, dest == selected, { onSelect(dest) }, Modifier.weight(1f))
             }
         }
     }
 }
 
 @Composable
-private fun LifeNavItem(dest: LifeDestination, active: Boolean, onClick: () -> Unit) {
+private fun LifeNavItem(dest: LifeDestination, active: Boolean, onClick: () -> Unit, modifier: Modifier) {
     val activeColor = MaterialTheme.colorScheme.primary
     val idleColor = MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp)
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .selectable(selected = active, onClick = onClick, role = Role.Tab)
+            .padding(top = 3.dp, bottom = 6.dp)
     ) {
+        Spacer(Modifier.fillMaxWidth(0.5f).height(2.dp)
+            .background(if (active) activeColor else MaterialTheme.colorScheme.surface))
+        Spacer(Modifier.height(7.dp))
         Icon(
             imageVector = dest.icon,
-            contentDescription = dest.label,
+            contentDescription = null,
             tint = if (active) activeColor else idleColor
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             dest.label,
             style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             color = if (active) activeColor else idleColor
         )
     }

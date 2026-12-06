@@ -1,3 +1,5 @@
+import { LedgerEntry } from './LedgerModels'
+
 export function offlineTabIds(): string[] { return ['today', 'diary', 'health', 'profile'] }
 
 export class OfflineDiaryEntry {
@@ -26,4 +28,5 @@ export interface OfflineData {
   periods: PeriodRecord[]
   smoking: SmokingRecord[]
   profile: OfflineProfile
+  ledger?: LedgerEntry[]
 }

@@ -14,8 +14,8 @@ APP_BINARY="$APP_MACOS/$APP_NAME"
 
 pkill -x "$APP_NAME" >/dev/null 2>&1 || true
 cd "$ROOT_DIR"
-swift build -c release
-BUILD_BINARY="$(swift build -c release --show-bin-path)/$APP_NAME"
+swift build -c release --disable-sandbox
+BUILD_BINARY="$(swift build -c release --disable-sandbox --show-bin-path)/$APP_NAME"
 
 if [[ "$APP_BUNDLE" != "$ROOT_DIR/dist/LifeDiary.app" ]]; then exit 3; fi
 rm -rf "$APP_BUNDLE"
@@ -33,8 +33,8 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
 <key>CFBundleName</key><string>生活日记</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.1</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.3.2</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>CFBundleIconFile</key><string>LifeDiary.icns</string>
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleURLName</key><string>cn.zhengzhengstudio.lifediary.passport</string>

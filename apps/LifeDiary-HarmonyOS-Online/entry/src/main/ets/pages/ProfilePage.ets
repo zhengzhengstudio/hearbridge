@@ -11,7 +11,7 @@ import { LifeDiaryDesignTokens, PageHeading } from '../components/LifeComponents
   @State pain: number = 0
   @State minorEnabled: boolean = false
   @State neverPrompt: boolean = false
-  @State notice: string = '生活日记 hmos · 0.3.1'
+  @State notice: string = '生活日记 hmos · 0.3.2'
   @State downloadProgress: number = -1
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext
   private passport: PassportService = new PassportService(this.context)

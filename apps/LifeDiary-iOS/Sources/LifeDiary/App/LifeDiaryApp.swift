@@ -23,7 +23,7 @@ struct LifeDiaryApp: App {
 private struct PrivacySnapshotCover: View {
     var body: some View {
         ZStack {
-            Color.background.ignoresSafeArea()
+            LifeTheme.paper.ignoresSafeArea()
             Label("生活日记已隐藏", systemImage: "lock.fill")
                 .font(.headline)
                 .foregroundStyle(.secondary)

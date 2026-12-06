@@ -12,6 +12,7 @@ let coreSources = [
     "Models/SyncState.swift",
     "Models/OnlineModels.swift",
     "Models/LedgerEntry.swift",
+    "Models/LifeToolLog.swift",
     "Stores/LifeRepository.swift",
     "Stores/CommunityPublisher.swift",
     "Stores/HealthSettingsStore.swift",

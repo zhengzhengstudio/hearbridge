@@ -59,29 +59,117 @@ private struct TodayView: View {
 }
 
 private struct MacDailyToolsView: View {
-    @AppStorage("lifediary.today.plans") private var plans = ""
-    @AppStorage("lifediary.today.schedule") private var schedule = ""
-    @AppStorage("lifediary.today.meals") private var meals = ""
+    @AppStorage("lifediary_tools_v2") private var stored = Data()
+    @AppStorage("lifediary-ledger-v1") private var ledgerData = Data()
     @State private var tool = 0
     @State private var input = ""
+    @State private var cost = ""
+    @State private var records: [LifeToolRecord] = []
+
+    private var kinds: [LifeToolKind] { [.plan, .course, .meal, .state] }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("今天的工具").font(.headline)
-            Picker("工具", selection: $tool) { Text("计划").tag(0); Text("课程表").tag(1); Text("饮食").tag(2) }.pickerStyle(.segmented)
-            HStack { TextField(placeholder, text: $input); Button("添加", action: add).disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
-            if items.isEmpty { Text("今天还没有这类记录。").foregroundStyle(.secondary) }
-            ForEach(Array(items.enumerated()), id: \.offset) { index, value in
-                HStack { Text(value); Spacer(); Button("删除") { remove(index) }.buttonStyle(.borderless) }
+            Picker("工具", selection: $tool) {
+                Text("计划").tag(0); Text("课程表").tag(1); Text("饮食").tag(2); Text("状态").tag(3)
+            }.pickerStyle(.segmented)
+            HStack {
+                TextField(placeholder, text: $input)
+                if tool == 2 { TextField("花费", text: $cost).frame(width: 90) }
+                Button("添加", action: add).disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            if tool == 2 { Text("饮食记录用于观察规律，不替代医疗或营养建议。").font(.caption).foregroundStyle(.secondary) }
+            if items.isEmpty { Text("今天还没有这类记录。").foregroundStyle(.secondary) }
+            ForEach(items) { item in
+                HStack {
+                    if item.kind == .plan {
+                        Image(systemName: item.done ? "checkmark.circle.fill" : "circle").onTapGesture { toggle(item) }
+                    }
+                    Text(item.text)
+                    Spacer()
+                    Button("删除") { remove(item) }.buttonStyle(.borderless)
+                }
+            }
+            if tool == 2 { Text("填写花费会同步记一笔餐饮支出；饮食记录不替代医疗或营养建议。").font(.caption).foregroundStyle(.secondary) }
+            Divider()
+            Text("最近的日子").font(.subheadline.weight(.semibold))
+            let recent = LifeToolLog.recentDays(records, days: 7).filter { $0.total > 0 }.reversed()
+            if recent.isEmpty {
+                Text("记下第一件事，这里就会长出你的时间线。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(recent), id: \.date) { slot in
+                    Text("\(slot.date) · 计划 \(slot.plan) · 课程 \(slot.course) · 饮食 \(slot.meal)\(slot.state.map { " · 状态 \($0)/10" } ?? "")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(14).background(.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .onAppear { load() }
     }
-    private var placeholder: String { tool == 0 ? "添加要做的事" : tool == 1 ? "例如：08:00 数学" : "这一餐吃了什么" }
-    private var current: String { get { tool == 0 ? plans : tool == 1 ? schedule : meals } nonmutating set { if tool == 0 { plans = newValue } else if tool == 1 { schedule = newValue } else { meals = newValue } } }
-    private var items: [String] { current.split(separator: "\n").map(String.init).filter { !$0.isEmpty } }
-    private func add() { var next = items; next.append(input.trimmingCharacters(in: .whitespacesAndNewlines)); current = next.joined(separator: "\n"); input = "" }
-    private func remove(_ index: Int) { var next = items; next.remove(at: index); current = next.joined(separator: "\n") }
+
+    private var placeholder: String {
+        switch tool { case 0: return "添加要做的事"; case 1: return "例如：08:00 数学"; case 2: return "这一餐吃了什么"; default: return "今天的状态（0-10）" }
+    }
+    private var items: [LifeToolRecord] {
+        LifeToolLog.ofDay(records, date: LifeToolLog.dayKey()).filter { $0.kind == kinds[tool] }
+    }
+    private func load() {
+        if let decoded = try? JSONDecoder().decode([LifeToolRecord].self, from: stored) { records = decoded }
+        else { migrateLegacy() }
+    }
+    private func migrateLegacy() {
+        var added: [LifeToolRecord] = []
+        for (key, kind, prefix) in [("lifediary.today.plans", LifeToolKind.plan, "plans"),
+                                    ("lifediary.today.schedule", LifeToolKind.course, "schedule"),
+                                    ("lifediary.today.meals", LifeToolKind.meal, "meals")] {
+            let values = UserDefaults.standard.string(forKey: key)?.split(separator: "\n").map(String.init).filter { !$0.isEmpty } ?? []
+            let today = LifeToolLog.dayKey()
+            for (index, value) in values.enumerated() {
+                added.append(LifeToolRecord(id: "legacy-\(prefix)-\(today)-\(index)", kind: kind, text: value, date: today, createdAt: "\(today)T00:00:00.000Z"))
+            }
+        }
+        records = LifeToolLog.merge(records, added)
+        persist()
+    }
+    private func persist() { if let data = try? JSONEncoder().encode(records) { stored = data } }
+    private func add() {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        let expense = tool == 2 ? validMealExpense() : nil
+        let kind = kinds[tool]
+        let record: LifeToolRecord
+        if kind == .state {
+            record = LifeToolRecord(kind: .state, text: "今日状态", date: LifeToolLog.dayKey(), mood: Int(value) ?? 3)
+        } else {
+            record = LifeToolRecord(kind: kind, text: value, date: LifeToolLog.dayKey(),
+                                    amount: expense ?? 0, note: kind == .meal ? value : "")
+        }
+        records.append(record)
+        persist()
+        if let expense = expense {
+            var entries = (try? JSONDecoder().decode([MacLedgerEntry].self, from: ledgerData)) ?? []
+            entries.append(MacLedgerEntry(revision: 1, category: "food", amount: expense,
+                                          note: String(value.prefix(120)), occurredAt: Date()))
+            if let encoded = try? JSONEncoder().encode(entries) { ledgerData = encoded }
+        }
+        input = ""
+        cost = ""
+    }
+    private func validMealExpense() -> Double? {
+        guard let raw = Decimal(string: cost, locale: .current), raw > 0 else { return nil }
+        let number = NSDecimalNumber(decimal: raw).doubleValue
+        guard number.isFinite, number <= 999_999_999 else { return nil }
+        let rounded = (number * 100).rounded() / 100
+        return rounded > 0 ? rounded : nil
+    }
+    private func remove(_ item: LifeToolRecord) { records.removeAll { $0.id == item.id }; persist() }
+    private func toggle(_ item: LifeToolRecord) {
+        guard let i = records.firstIndex(where: { $0.id == item.id }) else { return }
+        let old = records[i]
+        records[i] = LifeToolRecord(id: old.id, kind: old.kind, text: old.text, date: old.date,
+                                    createdAt: old.createdAt, done: !old.done, amount: old.amount, note: old.note, mood: old.mood)
+        persist()
+    }
 }
 
 struct EmptyDetail: View {

@@ -10,6 +10,9 @@ PRODUCT_DIR="$BUILD_DIR/Build/Products/$CONFIGURATION-iphoneos"
 APP_BUNDLE="$ROOT_DIR/dist/Payload/$APP_NAME.app"
 ASSET_CATALOG="$ROOT_DIR/Sources/LifeDiary/Resources/Assets.xcassets"
 INFO_TEMPLATE="$ROOT_DIR/Support/Info.plist"
+VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_TEMPLATE")
+BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_TEMPLATE")
+IPA_NAME="LifeDiary-iOS-v$VERSION-b$BUILD-unsigned.ipa"
 
 package_icon_assets() {
     local app_bundle="$1"
@@ -65,8 +68,8 @@ cp -R "$PRODUCT_DIR/LifeDiary_LifeDiary.bundle" "$APP_BUNDLE/"
 cp "$INFO_TEMPLATE" "$APP_BUNDLE/Info.plist"
 package_icon_assets "$APP_BUNDLE"
 
-rm -f "$ROOT_DIR/dist/LifeDiary-iOS-v0.3.1-b4-unsigned.ipa"
+rm -f "$ROOT_DIR/dist/$IPA_NAME"
 (
     cd "$ROOT_DIR/dist"
-    /usr/bin/zip -qry "LifeDiary-iOS-v0.3.1-b4-unsigned.ipa" Payload
+    /usr/bin/zip -qry "$IPA_NAME" Payload
 )

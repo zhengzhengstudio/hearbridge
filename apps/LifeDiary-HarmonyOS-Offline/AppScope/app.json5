@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "cn.zhengzhengstudio.lifediary.hmos.offline",
     "vendor": "铮铮实验室",
-    "versionCode": 30001,
-    "versionName": "0.3.1",
+    "versionCode": 30003,
+    "versionName": "0.3.3",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

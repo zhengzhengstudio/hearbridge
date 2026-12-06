@@ -9,7 +9,7 @@ interface DownloadMetadata { length: number; acceptsRanges: boolean }
 
 export class UpdateService {
   private readonly context: common.UIAbilityContext
-  readonly appBuild: number = 30001
+  readonly appBuild: number = 30002
   constructor(context: common.UIAbilityContext) { this.context = context }
 
   async check(): Promise<UpdateInfo | null> {
@@ -23,7 +23,7 @@ export class UpdateService {
       let app = apps.find((item: Record<string, Object>) => String(item['id']) === 'lifediary-harmonyos-online')
       if (!app) return null
       let remoteBuild = Number(app['build'])
-      if (remoteBuild > this.appBuild || this.compareVersions(String(app['version']), '0.3.1') > 0) {
+      if (remoteBuild > this.appBuild || this.compareVersions(String(app['version']), '0.3.2') > 0) {
         let raw = String(app['downloadURL'] || app['url'] || '')
         let url = raw.startsWith('http') ? raw : `https://zhengzhengstudio.cn${raw}`
         let notes = (app['notes'] as Array<string> || []).join('\n')

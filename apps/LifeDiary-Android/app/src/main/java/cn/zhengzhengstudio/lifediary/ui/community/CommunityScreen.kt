@@ -11,12 +11,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
+import cn.zhengzhengstudio.lifediary.ui.LifePaperButton
+import cn.zhengzhengstudio.lifediary.ui.LifePaperField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,9 +45,9 @@ fun CommunityScreen(
         Text("公共日记", style = MaterialTheme.typography.titleLarge)
         Spacer(modifier = Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onRefreshCommunity) { Text("刷新广场") }
+            LifePaperButton(onClick = onRefreshCommunity) { Text("刷新") }
             Spacer(modifier = Modifier.width(8.dp))
-            if (!signedIn) Button(onClick = onLogin) { Text("登录后参与") }
+            if (!signedIn) LifePaperButton(onClick = onLogin) { Text("登录后参与") }
         }
         Spacer(modifier = Modifier.height(12.dp))
         when (community) {
@@ -59,7 +59,7 @@ fun CommunityScreen(
                 items(community.value) { post ->
                     Surface(
                         tonalElevation = 0.dp,
-                        shadowElevation = 2.dp,
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
@@ -75,16 +75,16 @@ fun CommunityScreen(
         Text("好友", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextField(
+            LifePaperField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("搜索好友昵称") },
+                hint = "搜索好友昵称",
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = { onSearchFriend(query) }) { Text("搜索") }
+            LifePaperButton(onClick = { onSearchFriend(query) }) { Text("搜索") }
             Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = onRefreshFriends) { Text("我的好友") }
+            LifePaperButton(onClick = onRefreshFriends) { Text("我的好友") }
         }
         Spacer(modifier = Modifier.height(8.dp))
         when (friends) {
