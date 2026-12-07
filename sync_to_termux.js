@@ -43,8 +43,14 @@ const {
  *                 只同步铮铮眼镜安装包、latest 文件与下载中心索引
  *   --spacefight-apps:
  *                 只同步 SpaceFight 站点、安装包与下载中心索引
+ *   --spacefight-android:
+ *                 同步 SpaceFight 站点、Android 安装包、更新日志与下载中心索引
  *   --spacefight-web:
  *                 只同步 SpaceFight 网页，安装包清单异常时也可独立恢复站点
+ *   --boardgames-release:
+ *                 定向同步桌游正式 APK、网页、下载清单与更新日志；先传包后切换清单
+ *   --relationmap-release:
+ *                 只同步 RelationMap 三端包、下载清单与公开更新日志
  *   --exe / --win / --windows:
  *                 只定向上传 Windows 桌面端安装包 (.exe)，不做全量同步。
  *                 支持 --exe=文件名关键字 只上传匹配的包；与 --watch 同用时，
@@ -305,7 +311,17 @@ function parseArgs() {
         glassesSiteOnly: false,
         spaceFightAppsOnly: false,
         spaceFightWebOnly: false,
+        boardgamesReleaseOnly: false,
+        relationMapReleaseOnly: false,
+        boardgamesMetadataOnly: false,
         lifeOnly: false,
+        lifeIosRelease: false,
+        lifeAndroidRelease: false,
+        lifeWebRelease: false,
+        lifeHarmonyRelease: false,
+        lifeMacRepair: false,
+        lifeDownloadPage: false,
+        lifeCalendar: false,
         cantoneseOnly: false,
         ciwawaOnly: false,
         opusmcOnly: false,
@@ -362,10 +378,34 @@ function parseArgs() {
             args.glassesSiteOnly = true;
         } else if (arg === '--spacefight-apps') {
             args.spaceFightAppsOnly = true;
+        } else if (arg === '--spacefight-android') {
+            args.spaceFightAppsOnly = true;
+            args.spaceFightAndroidOnly = true;
         } else if (arg === '--spacefight-web') {
             args.spaceFightWebOnly = true;
+        } else if (arg === '--boardgames-release') {
+            args.boardgamesReleaseOnly = true;
+        } else if (arg === '--relationmap-release') {
+            args.relationMapReleaseOnly = true;
+        } else if (arg === '--boardgames-metadata-only') {
+            args.boardgamesReleaseOnly = true;
+            args.boardgamesMetadataOnly = true;
         } else if (arg === '--life') {
             args.lifeOnly = true;
+        } else if (arg === '--life-ios-release') {
+            args.lifeIosRelease = true;
+        } else if (arg === '--life-android-release') {
+            args.lifeAndroidRelease = true;
+        } else if (arg === '--life-web-release') {
+            args.lifeWebRelease = true;
+        } else if (arg === '--life-harmony-release') {
+            args.lifeHarmonyRelease = true;
+        } else if (arg === '--life-macos-repair') {
+            args.lifeMacRepair = true;
+        } else if (arg === '--life-download-page') {
+            args.lifeDownloadPage = true;
+        } else if (arg === '--life-calendar') {
+            args.lifeCalendar = true;
         } else if (arg === '--cantonese') {
             args.cantoneseOnly = true;
         } else if (arg === '--ciwawa') {
@@ -702,6 +742,19 @@ const IGNORE_LIST = [
     'extracted_textures_raw' // 排除提取的原始纹理文件
 ];
 
+// 独立站点同步白名单：新增子域站点只需在此登记，全量同步与 watch 都会自动覆盖。
+// 这些目录是纯静态资源（含 art/ 图片），不含 Termux 运行时数据；
+// 白名单在 shouldSkipSyncPath 中优先放行，避免被 IGNORE_LIST 里的通用段
+// （尤其 'build' / 'data' / 'logs'）误拦。
+const SITE_SYNC_ALLOWLIST = [
+    'build.zhengzhengstudio.cn', // 基建物语（独立 server 8122）
+];
+
+function isAllowlistedSitePath(relativePath) {
+    const normalized = normalizeSyncPath(relativePath);
+    return SITE_SYNC_ALLOWLIST.some(site => normalized === site || normalized.startsWith(`${site}/`));
+}
+
 // data 目录通常是 Termux 端运行时数据，默认必须保护。
 // 只有这里列出的静态站点数据允许随代码同步。
 const STATIC_DATA_SYNC_ALLOWLIST = new Set([
@@ -877,6 +930,10 @@ function isIgnoredSyncPath(relativePath) {
 }
 
 function shouldSkipSyncPath(relativePath, basename, stats) {
+    // 白名单站点优先放行：全量同步、watch 增量与签名播种走同一套规则。
+    // 放在最前面，避免 IGNORE_LIST 的 'build' / 'data' 等通用段误拦静态资源。
+    if (isAllowlistedSitePath(relativePath)) return false;
+
     if (!stats.isDirectory() && isBlockedAppPackagePath(relativePath)) {
         return true;
     }
@@ -1701,7 +1758,7 @@ const syncFile = async (relativePath, fullLocalPath, maxRetries = 3, retryDelay 
             let result;
             if (isLargeFile && isPackage) {
                 // 安装包在局域网和 Web 模式都走分块，避免大请求超时。
-                const chunkSize = 4 * 1024 * 1024;
+                const chunkSize = options.chunkSize || 4 * 1024 * 1024;
                 const ok = await trySyncChunked(target, relativePath, fullLocalPath, { ...options, chunkSize });
                 if (ok) {
                     markPackageSynced(normalizeSyncPath(relativePath), fullLocalPath);
@@ -2247,6 +2304,52 @@ const syncAllPackagesPass = async (options = {}) => {
     return result;
 };
 
+const syncRelationMapRelease = async () => {
+    const roots = [
+        ['api/apps', path.join(__dirname, 'website', 'api', 'apps')],
+        ['zhengzhengstudio.cn/api/apps', path.join(__dirname, 'website', 'zhengzhengstudio.cn', 'api', 'apps')]
+    ];
+    const manifest = JSON.parse(fs.readFileSync(path.join(roots[0][1], 'client-downloads.json'), 'utf8'));
+    const entries = (manifest.apps || []).filter(entry => entry.product === 'relationmap');
+    if (entries.length !== 3) throw new Error(`RelationMap 下载条目应为 3 个，实际 ${entries.length} 个`);
+    const names = new Set();
+    for (const entry of entries) {
+        for (const value of [entry.fileName, entry.url, entry.latestUrl, entry.versionedUrl, entry.downloadURL]) {
+            if (!value) continue;
+            const clean = decodeURIComponent(String(value).split(/[?#]/)[0]);
+            const name = path.posix.basename(clean);
+            if (name) names.add(name);
+        }
+    }
+    for (const [remoteRoot, localRoot] of roots) {
+        for (const name of names) {
+            const local = path.join(localRoot, name);
+            if (!fs.existsSync(local)) throw new Error(`RelationMap 发布文件缺失: ${local}`);
+            if (!await syncFile(`${remoteRoot}/${name}`, local, 5, 3000, { force: true })) {
+                throw new Error(`RelationMap 上传失败: ${remoteRoot}/${name}`);
+            }
+            const sidecar = `${local}.sha256`;
+            if (fs.existsSync(sidecar)) {
+                if (!await syncFile(`${remoteRoot}/${name}.sha256`, sidecar, 3, 1500, { force: true })) {
+                    throw new Error(`RelationMap 摘要上传失败: ${remoteRoot}/${name}.sha256`);
+                }
+            }
+        }
+    }
+    for (const relative of [
+        'api/apps/manifest.json',
+        'api/apps/client-downloads.json',
+        'zhengzhengstudio.cn/api/apps/manifest.json',
+        'zhengzhengstudio.cn/api/apps/client-downloads.json',
+        'api/data/changelogs.json',
+        'zhengzhengstudio.cn/api/changelogs.json'
+    ]) {
+        if (!await syncFile(relative, path.join(__dirname, 'website', relative), 5, 2000, { force: true })) {
+            throw new Error(`RelationMap 元数据上传失败: ${relative}`);
+        }
+    }
+};
+
 const SPACEFIGHT_WEB_ROOT = path.join(__dirname, 'website', 'spacefight.zhengzhengstudio.cn');
 const SPACEFIGHT_WEB_PREFIX = 'spacefight.zhengzhengstudio.cn/';
 
@@ -2254,8 +2357,8 @@ const isSpaceFightWebPath = relativePath => (
     normalizeSyncPath(relativePath).startsWith(SPACEFIGHT_WEB_PREFIX)
 );
 
-const validateSpaceFightWebRelease = () => {
-    const indexPath = path.join(SPACEFIGHT_WEB_ROOT, 'index.html');
+const validateSpaceFightWebRelease = (webRoot = SPACEFIGHT_WEB_ROOT) => {
+    const indexPath = path.join(webRoot, 'index.html');
     if (!fs.existsSync(indexPath)) {
         throw new Error(`SpaceFight 发布入口不存在: ${indexPath}`);
     }
@@ -2270,8 +2373,8 @@ const validateSpaceFightWebRelease = () => {
         if (/^(?:[a-z]+:|\/\/|#|data:)/i.test(rawReference)) continue;
         const cleanReference = decodeURIComponent(rawReference.split(/[?#]/)[0]).replace(/^\.\//, '');
         if (!cleanReference) continue;
-        const localPath = path.resolve(SPACEFIGHT_WEB_ROOT, cleanReference);
-        if (localPath !== SPACEFIGHT_WEB_ROOT && !localPath.startsWith(`${SPACEFIGHT_WEB_ROOT}${path.sep}`)) {
+        const localPath = path.resolve(webRoot, cleanReference);
+        if (localPath !== webRoot && !localPath.startsWith(`${webRoot}${path.sep}`)) {
             throw new Error(`SpaceFight 入口包含越界资源路径: ${rawReference}`);
         }
         if (!fs.existsSync(localPath)) missing.push(cleanReference);
@@ -2283,12 +2386,13 @@ const validateSpaceFightWebRelease = () => {
     return [...references];
 };
 
-const syncSpaceFightWebRelease = async () => {
-    const references = validateSpaceFightWebRelease();
+const syncSpaceFightWebRelease = async (webRoot = SPACEFIGHT_WEB_ROOT) => {
+    const references = validateSpaceFightWebRelease(webRoot);
     console.log(`🧭 [SpaceFight] 已校验 ${references.length} 个入口资源，资源完成后再切换 index.html`);
-    await syncLocalDir(SPACEFIGHT_WEB_ROOT, 'spacefight.zhengzhengstudio.cn', {
+    await syncLocalDir(webRoot, 'spacefight.zhengzhengstudio.cn', {
         entryFilesLast: ['index.html'],
-        failFast: true
+        failFast: true,
+        skipTopLevel: ['server', 'node_modules']
     });
 };
 
@@ -2571,7 +2675,7 @@ const syncSpaceFightApps = async () => {
     const publicAppDir = path.join(__dirname, 'website', 'zhengzhengstudio.cn', 'api', 'apps');
     const apiAppDir = path.join(__dirname, 'website', 'api', 'apps');
     const metadata = ['manifest.json', 'client-downloads.json'];
-    const releaseEntryIds = [
+    const releaseEntryIds = args.spaceFightAndroidOnly ? ['spacefight-android'] : [
         'spacefight-android',
         'spacefight-harmonyos-offline',
         'spacefight-harmonyos-offline-app'
@@ -2587,26 +2691,154 @@ const syncSpaceFightApps = async () => {
         throw new Error('SpaceFight 清单中没有可同步的安装包');
     }
 
-    await syncSpaceFightWebRelease();
-    await syncFile(
-        'api/data/changelogs.json',
-        path.join(__dirname, 'website', 'api', 'data', 'changelogs.json'),
-        5,
-        3000
-    );
-
     for (const [remoteRoot, localRoot] of [
         ['zhengzhengstudio.cn/api/apps', publicAppDir],
         ['api/apps', apiAppDir]
     ]) {
-        for (const file of [...metadata, ...packages]) {
+        for (const file of packages) {
             const localPath = path.join(localRoot, file);
-            if (!fs.existsSync(localPath)) {
-                console.warn(`⚠️ [SpaceFight] 清单文件不存在，跳过: ${localPath}`);
-                continue;
+            if (!await syncFile(`${remoteRoot}/${file}`, localPath, 5, 5000)) {
+                throw new Error(`SpaceFight package upload failed: ${remoteRoot}/${file}`);
             }
-            await syncFile(`${remoteRoot}/${file}`, localPath, 5, 5000);
         }
+    }
+    const webRoot = args.spaceFightAndroidOnly
+        ? path.join(__dirname, 'SpaceFight-Cocos', 'release', 'web-desktop')
+        : SPACEFIGHT_WEB_ROOT;
+    await syncSpaceFightWebRelease(webRoot);
+
+    for (const relativePath of [
+        ...['zhengzhengstudio.cn/api/apps', 'api/apps'].flatMap(root => metadata.map(file => `${root}/${file}`)),
+        'api/data/changelogs.json',
+        'zhengzhengstudio.cn/api/changelogs.json'
+    ]) {
+        if (!await syncFile(relativePath, path.join(__dirname, 'website', relativePath), 5, 3000)) {
+            throw new Error(`SpaceFight metadata upload failed: ${relativePath}`);
+        }
+    }
+};
+
+const syncBoardGamesRelease = async () => {
+    const site = path.join(__dirname, 'website');
+    const privateApps = path.join(site, 'api', 'apps');
+    const publicApps = path.join(site, 'zhengzhengstudio.cn', 'api', 'apps');
+    const names = ['ZhengZhengBoardGames-Android-v1.4.7.apk', 'ZhengZhengBoardGames-Android-latest.apk'];
+    const expected = JSON.parse(fs.readFileSync(path.join(privateApps, 'client-downloads.json'), 'utf8'))
+        .apps.find(app => app.id === 'cn.zhengzhengstudio.boardgames');
+    if (!expected || expected.version !== '1.4.7' || expected.build !== 39) {
+        throw new Error('BoardGames 1.4.7 Android release metadata missing');
+    }
+    const harmonyIds = [
+        'cn.zhengzhengstudio.boardgames.hmos',
+        'cn.zhengzhengstudio.boardgames.offline.hmos',
+        'cn.zhengzhengstudio.boardgames.offline.hmos.app'
+    ];
+    if (!args.boardgamesMetadataOnly) {
+    for (const [remoteRoot, localRoot] of [
+        ['api/apps', privateApps], ['zhengzhengstudio.cn/api/apps', publicApps]
+    ]) {
+        for (const name of names) {
+            // iCloud may evict the latest alias moments after publishing; upload
+            // the byte-identical versioned APK under either remote name.
+            const local = path.join(localRoot, names[0]);
+            const digest = crypto.createHash('sha256').update(fs.readFileSync(local)).digest('hex');
+            if (digest !== expected.sha256) throw new Error(`BoardGames APK checksum mismatch: ${local}`);
+            if (!await syncFile(`${remoteRoot}/${name}`, local, 5, 4000, { force: true })) {
+                throw new Error(`BoardGames APK upload failed: ${remoteRoot}/${name}`);
+            }
+        }
+    }
+    const harmonyApps = JSON.parse(fs.readFileSync(path.join(privateApps, 'client-downloads.json'), 'utf8')).apps;
+    const harmonyFiles = [];
+    for (const id of harmonyIds) {
+        const entry = harmonyApps.find(app => app.id === id);
+        if (!entry || !entry.signed) throw new Error(`Signed HarmonyOS release metadata missing: ${id}`);
+        harmonyFiles.push({ name: entry.fileName, latest: new URL(entry.latestUrl, 'https://zhengzhengstudio.cn').pathname.split('/').pop(), hash: entry.sha256 });
+        if (entry.appPackFileName) harmonyFiles.push({ name: entry.appPackFileName,
+            latest: new URL(entry.appPackLatestURL, 'https://zhengzhengstudio.cn').pathname.split('/').pop(),
+            hash: entry.appPackSha256 });
+    }
+    for (const [remoteRoot, localRoot] of [
+        ['api/apps', privateApps], ['zhengzhengstudio.cn/api/apps', publicApps]
+    ]) {
+        for (const item of harmonyFiles.filter((file, index) => harmonyFiles.findIndex(other => other.name === file.name) === index)) {
+            const source = path.join(localRoot, item.name);
+            const hash = crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex');
+            if (hash !== item.hash) throw new Error(`HarmonyOS package checksum mismatch: ${source}`);
+            for (const name of [item.name, item.latest]) {
+                if (!await syncFile(`${remoteRoot}/${name}`, source, 5, 4000, { force: true })) {
+                    throw new Error(`HarmonyOS package upload failed: ${remoteRoot}/${name}`);
+                }
+            }
+        }
+    }
+    await syncDir('zhengzhengstudio.cn/boardgames', { includeAssets: true });
+    }
+    const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'zz-boardgames-release-'));
+    const targets = [
+        'api/apps/client-downloads.json', 'api/apps/manifest.json',
+        'zhengzhengstudio.cn/api/apps/client-downloads.json',
+        'zhengzhengstudio.cn/api/apps/manifest.json',
+        'zhengzhengstudio.cn/api/boardgames/apps/manifest.json',
+        'zhengzhengstudio.cn/api/boardgames/manifest.json'
+    ];
+    for (let index = 0; index < targets.length; index++) {
+        const remotePath = targets[index];
+        const local = JSON.parse(fs.readFileSync(path.join(site, remotePath), 'utf8'));
+        const boardgamesOnly = remotePath.includes('/api/boardgames/');
+        let merged = local;
+        const publicPath = remotePath.replace(/^zhengzhengstudio\.cn\//, '');
+        const response = await fetch(`https://zhengzhengstudio.cn/${publicPath}`, {
+            cache: 'no-store', signal: AbortSignal.timeout(20000)
+        }).catch(() => null);
+        if (response?.ok) {
+            merged = await response.json();
+            for (const id of ['cn.zhengzhengstudio.boardgames', 'zhengzhengstudio-boardgames-web',
+                ...harmonyIds]) {
+                const replacement = local.apps.find(app => app.id === id);
+                const at = merged.apps.findIndex(app => app.id === id);
+                if (!replacement) throw new Error(`BoardGames entry missing in ${remotePath}: ${id}`);
+                if (at >= 0) merged.apps[at] = replacement;
+                else merged.apps.push(replacement);
+            }
+            if (boardgamesOnly) {
+                merged.latestVersion = '1.4.7';
+                merged.latestBuild = 39;
+                merged.versionCode = 39;
+                merged.downloads = { ...(merged.downloads || {}), android: local.apps.find(app => app.id === 'cn.zhengzhengstudio.boardgames'),
+                    harmonyosOnline: local.apps.find(app => app.id === harmonyIds[0]),
+                    harmonyosOffline: local.apps.find(app => app.id === harmonyIds[1]) };
+            }
+        } else if (!boardgamesOnly) {
+            throw new Error(`Cannot safely merge live BoardGames manifest: ${publicPath}`);
+        }
+        merged.updatedAt = merged.generatedAt = new Date().toISOString();
+        const staged = path.join(staging, `manifest-${index}.json`);
+        fs.writeFileSync(staged, `${JSON.stringify(merged, null, 2)}\n`);
+        if (!await syncFile(remotePath, staged, 5, 3000)) throw new Error(`BoardGames manifest upload failed: ${remotePath}`);
+    }
+    for (const remotePath of ['api/data/changelogs.json', 'zhengzhengstudio.cn/api/changelogs.json']) {
+        const local = JSON.parse(fs.readFileSync(path.join(site, remotePath), 'utf8'));
+        const releases = ['2026-12-04-boardgames-screen-horses', '2026-12-04-boardgames-harmony-screen-horses']
+            .map(id => local.find(item => item.id === id));
+        if (releases.some(item => !item)) throw new Error(`BoardGames changelog missing: ${remotePath}`);
+        const publicPath = remotePath.replace(/^zhengzhengstudio\.cn\//, '');
+        const response = await fetch(`https://zhengzhengstudio.cn/${publicPath}`, {
+            cache: 'no-store', signal: AbortSignal.timeout(20000)
+        }).catch(() => null);
+        let merged = local;
+        if (response?.ok) {
+            merged = await response.json();
+            if (!Array.isArray(merged)) throw new Error(`Invalid live changelog: ${remotePath}`);
+            for (const release of releases) {
+                const at = merged.findIndex(item => item.id === release.id);
+                if (at >= 0) merged[at] = release;
+                else merged.unshift(release);
+            }
+        }
+        const staged = path.join(staging, path.basename(remotePath).replace('.json', `-${remotePath.startsWith('api/') ? 'api' : 'site'}.json`));
+        fs.writeFileSync(staged, `${JSON.stringify(merged, null, 2)}\n`);
+        if (!await syncFile(remotePath, staged, 5, 3000)) throw new Error(`BoardGames changelog upload failed: ${remotePath}`);
     }
 };
 
@@ -2628,12 +2860,158 @@ const runSync = async () => {
     if (suppressAppPackageSync) {
         console.log('📦 [NoAPK] 本轮同步将排除安装包 (.apk/.app/.hap/.ipa 等)');
     }
-    if (!suppressAppPackageSync) reportMissingManifestPackages();
+    const lifeNativeRelease = args.lifeAndroidRelease || args.lifeIosRelease || args.lifeHarmonyRelease || args.lifeMacRepair;
+    if (!suppressAppPackageSync && !lifeNativeRelease && !args.lifeWebRelease && !args.lifeDownloadPage && !args.lifeCalendar) reportMissingManifestPackages();
     if (!await prepareConnection()) return;
+
+    if (args.boardgamesReleaseOnly) {
+        await syncBoardGamesRelease();
+        if (failCount) process.exitCode = 1;
+        return;
+    }
+
+    if (args.lifeCalendar) {
+        for (const file of ['zhengzhengstudio.cn/calendar/app.js', 'api/data/changelogs.json', 'zhengzhengstudio.cn/api/changelogs.json']) {
+            if (!await syncFile(file, path.join(__dirname, 'website', file))) throw new Error(`Upload failed: ${file}`);
+        }
+        return;
+    }
+
+    if (args.lifeDownloadPage) {
+        for (const file of ['zhengzhengstudio.cn/downloads.html', 'api/data/changelogs.json', 'zhengzhengstudio.cn/api/changelogs.json']) {
+            if (!await syncFile(file, path.join(__dirname, 'website', file))) throw new Error(`Upload failed: ${file}`);
+        }
+        return;
+    }
+
+    if (args.lifeWebRelease) {
+        const roots = ['api/apps', 'zhengzhengstudio.cn/api/apps'];
+        const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'lifediary-web-release-'));
+        for (const name of ['manifest.json', 'client-downloads.json']) {
+            const local = JSON.parse(fs.readFileSync(path.join(__dirname, 'website', roots[0], name), 'utf8'));
+            const publicCopy = JSON.parse(fs.readFileSync(path.join(__dirname, 'website', roots[1], name), 'utf8'));
+            const entry = local.apps.find(app => app.id === 'lifediary-web');
+            const copy = publicCopy.apps.find(app => app.id === 'lifediary-web');
+            if (!entry || !copy || entry.version !== copy.version || entry.build !== copy.build) {
+                throw new Error(`LifeDiary Web release entries disagree in ${name}`);
+            }
+            const response = await fetch(`https://zhengzhengstudio.cn/api/apps/${name}`, {
+                cache: 'no-store', signal: AbortSignal.timeout(20000)
+            });
+            if (!response.ok) throw new Error(`Cannot read live ${name}: HTTP ${response.status}`);
+            const live = await response.json();
+            const index = live.apps.findIndex(app => app.id === 'lifediary-web');
+            if (index < 0 || live.apps[index].build > entry.build
+                || (live.apps[index].build === entry.build && live.apps[index].version !== entry.version)) {
+                throw new Error(`Cannot replace the existing LifeDiary Web release in ${name}`);
+            }
+            live.apps[index] = entry;
+            live.updatedAt = live.generatedAt = new Date().toISOString();
+            const file = path.join(staging, name);
+            fs.writeFileSync(file, `${JSON.stringify(live, null, 2)}\n`);
+            for (const root of roots) {
+                if (!await syncFile(`${root}/${name}`, file)) throw new Error(`Manifest upload failed: ${root}/${name}`);
+            }
+        }
+        for (const file of ['api/data/changelogs.json', 'zhengzhengstudio.cn/api/changelogs.json']) {
+            if (!await syncFile(file, path.join(__dirname, 'website', file))) throw new Error(`Changelog upload failed: ${file}`);
+        }
+        return;
+    }
+
+    if (lifeNativeRelease) {
+        if (suppressAppPackageSync) throw new Error('LifeDiary release requires package uploads');
+        const inScope = app => (args.lifeIosRelease && app.id === 'lifediary-ios')
+            || (args.lifeAndroidRelease && app.id === 'lifediary-android')
+            || (args.lifeMacRepair && app.id === 'lifediary-macos')
+            || (args.lifeHarmonyRelease && app.id?.startsWith('lifediary-harmonyos-'));
+        const root = path.join(__dirname, 'website', 'api', 'apps');
+        const names = ['manifest.json', 'client-downloads.json'];
+        const work = [];
+        for (const name of names) {
+            const local = JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
+            const entries = local.apps.filter(inScope);
+            const expectedEntries = Number(args.lifeAndroidRelease) + Number(args.lifeIosRelease)
+                + Number(args.lifeMacRepair) + 4 * Number(args.lifeHarmonyRelease);
+            if (entries.length !== expectedEntries) {
+                throw new Error(`Missing LifeDiary release entries in ${name}`);
+            }
+            const response = await fetch(`https://zhengzhengstudio.cn/api/apps/${name}`, {
+                cache: 'no-store', signal: AbortSignal.timeout(20000)
+            });
+            if (!response.ok) throw new Error(`Cannot read live ${name}: HTTP ${response.status}`);
+            const live = await response.json();
+            for (const entry of entries) {
+                const index = live.apps.findIndex(app => app.id === entry.id);
+                const existing = live.apps[index];
+                const replacesUnsignedDMG = args.lifeMacRepair && entry.id === 'lifediary-macos'
+                    && entry.fileName.endsWith('.zip') && existing?.fileName === entry.fileName.replace(/\.zip$/, '.dmg');
+                if (!existing || existing.build > entry.build || (existing.build === entry.build && existing.sha256 !== entry.sha256 && !replacesUnsignedDMG)) {
+                    throw new Error(`Cannot replace the existing release for ${entry.id} in ${name}`);
+                }
+                live.apps[index] = entry;
+            }
+            live.updatedAt = live.generatedAt = new Date().toISOString();
+            work.push({ name, entries, live });
+        }
+        const [first, second] = work;
+        const prefixes = ['api/apps', 'zhengzhengstudio.cn/api/apps'];
+        const files = new Map();
+        for (const entry of first.entries) {
+            if (args.lifeAndroidRelease) {
+                require('./website/api/scripts/verify_lifediary_android_apk').verifyAndroidApk(path.join(root, entry.fileName));
+            }
+            if (!second.entries.some(other => other.id === entry.id && other.sha256 === entry.sha256 && other.fileName === entry.fileName)) {
+                throw new Error(`Local LifeDiary manifests disagree about ${entry.id}`);
+            }
+            for (const file of [entry.fileName, entry.latestUrl.split('/').pop()]) {
+                const localPath = path.join(root, file);
+                if (crypto.createHash('sha256').update(fs.readFileSync(localPath)).digest('hex') !== entry.sha256) {
+                    throw new Error(`Checksum mismatch: ${file}`);
+                }
+                files.set(file, localPath);
+            }
+        }
+        for (const [file, localPath] of files) {
+            for (const prefix of prefixes) {
+                if (!await syncFile(`${prefix}/${file}`, localPath, 3, 1000, { force: true, chunkSize: 512 * 1024 })) {
+                    throw new Error(`Package upload failed: ${prefix}/${file}`);
+                }
+            }
+        }
+        const staging = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lifediary-release-'));
+        for (const { name, live } of work) {
+            const localPath = path.join(staging, name);
+            fs.writeFileSync(localPath, `${JSON.stringify(live, null, 2)}\n`);
+            for (const prefix of prefixes) {
+                if (!await syncFile(`${prefix}/${name}`, localPath)) throw new Error(`Manifest upload failed: ${prefix}/${name}`);
+            }
+        }
+        for (const file of ['api/data/changelogs.json', 'zhengzhengstudio.cn/api/changelogs.json']) {
+            if (!await syncFile(file, path.join(__dirname, 'website', file))) throw new Error(`Changelog upload failed: ${file}`);
+        }
+        return;
+    }
+
+    if (args.lifeOnly && !args.cantoneseOnly && !args.ciwawaOnly) {
+        await syncDir('life.zhengzhengstudio.cn', { includeAssets: true });
+        for (const file of ['api/data/changelogs.json', 'zhengzhengstudio.cn/api/changelogs.json']) {
+            await syncFile(file, path.join(__dirname, 'website', file));
+        }
+        if (failCount) process.exitCode = 1;
+        return;
+    }
 
     await cleanupOldPorts();
 
     const startTime = Date.now();
+
+    if (args.relationMapReleaseOnly) {
+        await syncRelationMapRelease();
+        const duration = ((Date.now() - startTime) / 1000).toFixed(1);
+        console.log(`🏁 RelationMap 三端包、下载中心索引与更新日志同步完成（${duration} 秒）`);
+        return;
+    }
 
     if (args.packagesOnly) {
         await syncAllPackagesPass({ allowEvenWhenSuppressed: true });
@@ -2781,6 +3159,8 @@ const runSync = async () => {
     await syncFile('api/lib/reading_readiness.js', path.join(__dirname, 'website/api/lib/reading_readiness.js'));
     await syncFile('api/lib/direct_tunnel_start.js', path.join(__dirname, 'website/api/lib/direct_tunnel_start.js'));
     await syncFile('api/start_termux.js', path.join(__dirname, 'website/api/start_termux.js'));
+    // 基建物语独立静态 server（build.zhengzhengstudio.cn -> 8122）
+    await syncFile('api/build_story_server.js', path.join(__dirname, 'website/api/build_story_server.js'));
     // 人机共写博客（ClawBlog）后端服务：含通行证 SSO / 点赞评论 / AI 账号接口
     await syncFile('api/claw_blog_server.js', path.join(__dirname, 'website/api/claw_blog_server.js'));
     await syncFile('api/ha_runner.sh', path.join(__dirname, 'website/api/ha_runner.sh'));
@@ -2805,6 +3185,12 @@ const runSync = async () => {
 
     // HomeAssistant 安装脚本
     await syncFile('install_ha.sh', path.join(__dirname, 'website', 'install_ha.sh'));
+
+    // 独立站点白名单：新增子域在 SITE_SYNC_ALLOWLIST 登记即可，
+    // 不再需要在 isAssets 两个分支里各写一遍。art/ 等资源目录一并同步。
+    for (const site of SITE_SYNC_ALLOWLIST) {
+        await syncDir(site, { includeAssets: true });
+    }
 
     // 目录同步
     // 学习站（铮铮的学习站 / zz/fce）：资源放 static/ 而非 assets/，两种模式都会同步
