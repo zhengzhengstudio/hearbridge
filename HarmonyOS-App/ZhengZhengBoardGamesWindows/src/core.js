@@ -51,6 +51,24 @@
   // 每个游戏模块的结构：{ title, note, players, mount(root, ctx) }
   Core.games = {}
   Core.register = function (id, def) { Core.games[id] = def }
+  // 离开游戏或重开时取消旧回合，避免上一局的 AI 修改新棋盘。
+  Core._epoch = 0
+  Core._timers = new Set()
+  Core.cancelPending = function () {
+    Core._epoch++
+    Core._timers.forEach(clearTimeout)
+    Core._timers.clear()
+  }
+  Core.leave = function () { Core.emit('dispose'); Core.cancelPending(); Core._listeners = {} }
+  Core.later = function (fn, delay) {
+    const epoch = Core._epoch
+    const timer = setTimeout(() => {
+      Core._timers.delete(timer)
+      if (epoch === Core._epoch) fn()
+    }, delay)
+    Core._timers.add(timer)
+    return timer
+  }
 
   // 简单的对局存档（localStorage）
   Core.save = function (key, value) {
@@ -62,6 +80,32 @@
       return raw ? JSON.parse(raw) : fallback
     } catch (e) { return fallback }
   }
+  Core.soundEnabled = Core.load('sound-enabled', true)
+  Core.feedback = function (kind) {
+    if (!Core.soundEnabled) return
+    try {
+      const Audio = global.AudioContext || global.webkitAudioContext
+      if (!Audio) return
+      const ctx = Core._audio || (Core._audio = new Audio())
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+      const notes = kind === 'win' ? [523, 659, 784] : kind === 'error' ? [180] : [440]
+      notes.forEach((hz, i) => {
+        const oscillator = ctx.createOscillator(), gain = ctx.createGain(), at = ctx.currentTime + i * .09
+        oscillator.type = 'sine'; oscillator.frequency.value = hz
+        gain.gain.setValueAtTime(.0001, at); gain.gain.exponentialRampToValueAtTime(.035, at + .01); gain.gain.exponentialRampToValueAtTime(.0001, at + .09)
+        oscillator.connect(gain); gain.connect(ctx.destination); oscillator.start(at); oscillator.stop(at + .1)
+      })
+    } catch (_) { /* 声音不可用时不影响对局。 */ }
+  }
+  Core.soundToggle = function () {
+    const button = Core.el('button', { onclick: () => {
+      Core.soundEnabled = !Core.soundEnabled; Core.save('sound-enabled', Core.soundEnabled)
+      button.textContent = Core.soundEnabled ? '音效：开' : '音效：关'
+      Core.feedback('move')
+    } })
+    button.textContent = Core.soundEnabled ? '音效：开' : '音效：关'
+    return button
+  }
 
   // ---- 对局模式：AI 陪练（'ai'）↔ 线下多人（'local'）----
   // 以前每个游戏都把「只有 1 号是玩家」写死在守卫里（turn !== 1就return），
@@ -70,6 +114,7 @@
   Core.isAi = function () { return Core.mode === 'ai' }
   Core.isLocal = function () { return Core.mode === 'local' }
   Core.setMode = function (mode) {
+    Core.cancelPending()
     Core.mode = mode === 'local' ? 'local' : 'ai'
     Core.save('mode', Core.mode)
     Core.emit('mode', Core.mode)
@@ -139,7 +184,11 @@
         class: 'grow' + (b.primary ? ' primary' : '') + (b.good ? ' good' : '') + (b.warn ? ' warn' : ''),
         text: b.text,
         disabled: b.disabled ? 'disabled' : null,
-        onclick: b.onClick
+        onclick: () => {
+          if (/重开|重新|新局|新题|洗牌/.test(b.text)) Core.cancelPending()
+          Core.feedback('move')
+          if (b.onClick) b.onClick()
+        }
       })))
   }
 

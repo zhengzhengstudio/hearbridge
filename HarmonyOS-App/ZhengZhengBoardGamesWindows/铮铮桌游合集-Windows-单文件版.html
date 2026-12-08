@@ -433,6 +433,24 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
   // 每个游戏模块的结构：{ title, note, players, mount(root, ctx) }
   Core.games = {}
   Core.register = function (id, def) { Core.games[id] = def }
+  // 离开游戏或重开时取消旧回合，避免上一局的 AI 修改新棋盘。
+  Core._epoch = 0
+  Core._timers = new Set()
+  Core.cancelPending = function () {
+    Core._epoch++
+    Core._timers.forEach(clearTimeout)
+    Core._timers.clear()
+  }
+  Core.leave = function () { Core.emit('dispose'); Core.cancelPending(); Core._listeners = {} }
+  Core.later = function (fn, delay) {
+    const epoch = Core._epoch
+    const timer = setTimeout(() => {
+      Core._timers.delete(timer)
+      if (epoch === Core._epoch) fn()
+    }, delay)
+    Core._timers.add(timer)
+    return timer
+  }
 
   // 简单的对局存档（localStorage）
   Core.save = function (key, value) {
@@ -444,6 +462,32 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
       return raw ? JSON.parse(raw) : fallback
     } catch (e) { return fallback }
   }
+  Core.soundEnabled = Core.load('sound-enabled', true)
+  Core.feedback = function (kind) {
+    if (!Core.soundEnabled) return
+    try {
+      const Audio = global.AudioContext || global.webkitAudioContext
+      if (!Audio) return
+      const ctx = Core._audio || (Core._audio = new Audio())
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+      const notes = kind === 'win' ? [523, 659, 784] : kind === 'error' ? [180] : [440]
+      notes.forEach((hz, i) => {
+        const oscillator = ctx.createOscillator(), gain = ctx.createGain(), at = ctx.currentTime + i * .09
+        oscillator.type = 'sine'; oscillator.frequency.value = hz
+        gain.gain.setValueAtTime(.0001, at); gain.gain.exponentialRampToValueAtTime(.035, at + .01); gain.gain.exponentialRampToValueAtTime(.0001, at + .09)
+        oscillator.connect(gain); gain.connect(ctx.destination); oscillator.start(at); oscillator.stop(at + .1)
+      })
+    } catch (_) { /* 声音不可用时不影响对局。 */ }
+  }
+  Core.soundToggle = function () {
+    const button = Core.el('button', { onclick: () => {
+      Core.soundEnabled = !Core.soundEnabled; Core.save('sound-enabled', Core.soundEnabled)
+      button.textContent = Core.soundEnabled ? '音效：开' : '音效：关'
+      Core.feedback('move')
+    } })
+    button.textContent = Core.soundEnabled ? '音效：开' : '音效：关'
+    return button
+  }
 
   // ---- 对局模式：AI 陪练（'ai'）↔ 线下多人（'local'）----
   // 以前每个游戏都把「只有 1 号是玩家」写死在守卫里（turn !== 1就return），
@@ -452,6 +496,7 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
   Core.isAi = function () { return Core.mode === 'ai' }
   Core.isLocal = function () { return Core.mode === 'local' }
   Core.setMode = function (mode) {
+    Core.cancelPending()
     Core.mode = mode === 'local' ? 'local' : 'ai'
     Core.save('mode', Core.mode)
     Core.emit('mode', Core.mode)
@@ -521,7 +566,11 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
         class: 'grow' + (b.primary ? ' primary' : '') + (b.good ? ' good' : '') + (b.warn ? ' warn' : ''),
         text: b.text,
         disabled: b.disabled ? 'disabled' : null,
-        onclick: b.onClick
+        onclick: () => {
+          if (/重开|重新|新局|新题|洗牌/.test(b.text)) Core.cancelPending()
+          Core.feedback('move')
+          if (b.onClick) b.onClick()
+        }
       })))
   }
 
@@ -552,6 +601,71 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
 
   global.ZZCore = Core
 })(window)
+
+</script>
+  <script>
+(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.ZZCasual=api})(globalThis,function(){
+  'use strict';
+  const neighbors=(i,n)=>{const out=[];for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){const r=Math.floor(i/n)+dr,c=i%n+dc;if((dr||dc)&&r>=0&&r<n&&c>=0&&c<n)out.push(r*n+c)}return out};
+  const shuffled=(a,random)=>{const b=a.slice();for(let i=b.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[b[i],b[j]]=[b[j],b[i]]}return b};
+  const Mines={
+    create(size=9,mines=10){return{version:1,size,mines,cells:Array(size*size).fill(0),shown:Array(size*size).fill(false),flags:Array(size*size).fill(false),started:false,ended:false,won:false,elapsed:0}},
+    seed(s,first,random=Math.random){const safe=new Set([first,...neighbors(first,s.size)]),spots=shuffled(s.cells.map((_,i)=>i).filter(i=>!safe.has(i)),random);s.cells.fill(0);spots.slice(0,s.mines).forEach(i=>s.cells[i]=-1);s.cells.forEach((v,i)=>{if(v!==-1)s.cells[i]=neighbors(i,s.size).filter(j=>s.cells[j]===-1).length});s.started=true},
+    flag(s,i){if(Number.isInteger(i)&&i>=0&&i<s.cells.length&&!s.ended&&!s.shown[i]){s.flags[i]=!s.flags[i];return true}return false},
+    reveal(s,i,random=Math.random){
+      if(s.ended||i<0||i>=s.cells.length||s.flags[i])return false;
+      if(!s.started)this.seed(s,i,random);
+      const queue=[i],seen=new Set();
+      if(s.shown[i]){const near=neighbors(i,s.size);if(s.cells[i]===0||near.filter(j=>s.flags[j]).length!==s.cells[i])return false;queue.splice(0,1,...near.filter(j=>!s.flags[j]&&!s.shown[j]))}
+      while(queue.length){const at=queue.pop();if(seen.has(at)||s.flags[at]||s.shown[at])continue;seen.add(at);s.shown[at]=true;if(s.cells[at]===-1){s.ended=true;s.won=false;s.cells.forEach((v,j)=>{if(v===-1)s.shown[j]=true});return true}if(!s.cells[at])queue.push(...neighbors(at,s.size))}
+      if(s.cells.every((v,j)=>v===-1||s.shown[j])){s.ended=true;s.won=true;s.cells.forEach((v,j)=>{if(v===-1)s.flags[j]=true})}return true;
+    },
+    valid(s){return s&&s.version===1&&[9,12,16].includes(s.size)&&s.mines>0&&['cells','shown','flags'].every(k=>Array.isArray(s[k])&&s[k].length===s.size*s.size)&&s.cells.every(v=>Number.isInteger(v)&&v>=-1&&v<=8)&&s.shown.every(v=>typeof v==='boolean')&&s.flags.every(v=>typeof v==='boolean')&&(!s.started||s.cells.filter(v=>v===-1).length===s.mines)}
+  };
+  const Sudoku={
+    valid(b,i,n){return n===0||b.every((v,j)=>j===i||v!==n||!(Math.floor(i/9)===Math.floor(j/9)||i%9===j%9||Math.floor(i/27)===Math.floor(j/27)&&Math.floor(i%9/3)===Math.floor(j%9/3)))},
+    solve(b){const copy=b.slice();function fill(){let at=-1,options=[];for(let i=0;i<81;i++){if(copy[i])continue;const values=[1,2,3,4,5,6,7,8,9].filter(v=>Sudoku.valid(copy,i,v));if(!values.length)return false;if(at<0||values.length<options.length){at=i;options=values}}if(at<0)return true;for(const n of options){copy[at]=n;if(fill())return true}copy[at]=0;return false}return fill()?copy:null},
+    create(difficulty='normal',random=Math.random){const base='530070000600195000098000060800060003400803001700020006060000280000419005000080079'.split('').map(Number),digits=shuffled([1,2,3,4,5,6,7,8,9],random),flip=random()<.5;let givens=base.map(n=>n?digits[n-1]:0);if(flip)givens=givens.map((_,i)=>givens[i%9*9+Math.floor(i/9)]);const solution=this.solve(givens);if(difficulty==='easy'){const extra=shuffled(givens.map((v,i)=>v?-1:i).filter(i=>i>=0),random).slice(0,12);extra.forEach(i=>givens[i]=solution[i])}return{version:1,difficulty,givens,solution,cells:givens.slice(),notes:Array.from({length:81},()=>[]),history:[],elapsed:0,hints:0}},
+    enter(s,i,n,note=false){if(s.givens[i]||!Number.isInteger(n)||n<0||n>9)return false;s.history.push({i,value:s.cells[i],notes:s.notes[i].slice()});if(s.history.length>200)s.history.shift();if(note&&n){if(s.cells[i])s.cells[i]=0;const at=s.notes[i].indexOf(n);if(at<0)s.notes[i].push(n);else s.notes[i].splice(at,1)}else{s.cells[i]=n;s.notes[i]=[]}return true},
+    undo(s){const last=s.history.pop();if(!last)return false;s.cells[last.i]=last.value;s.notes[last.i]=last.notes;return true},
+    hint(s,i){if(s.givens[i])return false;if(this.enter(s,i,s.solution[i])){s.hints++;return true}return false},
+    won(s){return s.cells.every((v,i)=>v>0&&this.valid(s.cells,i,v))},
+    validSave(s){return s&&s.version===1&&['givens','solution','cells','notes'].every(k=>Array.isArray(s[k])&&s[k].length===81)&&s.cells.every(v=>Number.isInteger(v)&&v>=0&&v<=9)&&s.solution.every((v,i)=>v>=1&&v<=9&&this.valid(s.solution,i,v))&&s.givens.every((v,i)=>!v||v===s.solution[i])&&s.notes.every(a=>Array.isArray(a)&&a.every(v=>Number.isInteger(v)&&v>=1&&v<=9))&&Array.isArray(s.history)}
+  };
+  const names=['起点','北京','机会','上海','所得税','广州','监狱','深圳','命运','杭州','火车站','南京','免费停车','成都','机会','重庆','奢侈税','武汉','去监狱','西安','命运','天津','火车站','青岛'];
+  const prices=[0,1200,0,1400,0,1600,0,1800,0,2000,0,2200,0,2400,0,2600,0,2800,0,3000,0,3200,0,3600];
+  const Monopoly={names,prices,
+    create(players=4){return{version:2,players,cash:Array(players).fill(15000),pos:Array(players).fill(0),owner:Array(24).fill(-1),houses:Array(24).fill(0),mortgaged:Array(24).fill(false),jailed:Array(players).fill(false),bankrupt:Array(players).fill(false),turn:0,phase:'roll',pending:-1,dice:0,round:1,log:['新开一局，每人 ¥15000'],winner:-1}},
+    note(s,message){s.log.push(message);if(s.log.length>30)s.log.shift()},
+    rent(s,i){if(s.owner[i]<0||s.mortgaged[i])return 0;const count=s.owner.filter((p,k)=>p===s.owner[i]&&prices[k]>0).length;return Math.round(prices[i]*.18*(1+(count-1)*.4)*(1+s.houses[i]*.8))},
+    pay(s,from,amount,to=-1){
+      if(amount<0||!Number.isFinite(amount))return false;
+      if(s.cash[from]<amount){for(let i=0;i<24&&s.cash[from]<amount;i++)while(s.owner[i]===from&&s.houses[i]>0&&s.cash[from]<amount){s.houses[i]--;s.cash[from]+=Math.round(prices[i]*.25);this.note(s,`P${from+1}出售${names[i]}房屋筹款`)}for(let i=0;i<24&&s.cash[from]<amount;i++)if(s.owner[i]===from&&!s.mortgaged[i]){s.mortgaged[i]=true;s.cash[from]+=Math.round(prices[i]*.5);this.note(s,`P${from+1}抵押${names[i]}筹款`)}}
+      const paid=Math.min(s.cash[from],amount);s.cash[from]-=paid;if(to>=0)s.cash[to]+=paid;
+      if(paid<amount){s.bankrupt[from]=true;this.note(s,`P${from+1}破产退出`);s.owner.forEach((p,i)=>{if(p===from){s.owner[i]=to;s.houses[i]=0;if(to<0)s.mortgaged[i]=false}});const alive=s.bankrupt.map((b,i)=>b?-1:i).filter(i=>i>=0);if(alive.length===1){s.winner=alive[0];s.phase='over';this.note(s,`P${alive[0]+1}获得最终胜利！`)}}
+      return paid===amount;
+    },
+    roll(s,dice,random=Math.random){
+      if(s.phase!=='roll'||!Number.isInteger(dice)||dice<1||dice>6)return false;
+      const p=s.turn;s.dice=dice;s.phase='manage';
+      if(s.jailed[p]){s.jailed[p]=false;this.note(s,`P${p+1}在监狱停一回合，下一回合出狱`);return true}
+      const prev=s.pos[p];s.pos[p]=(prev+dice)%24;const i=s.pos[p];this.note(s,`P${p+1}掷出 ${dice}，到达${names[i]}`);
+      if(prev+dice>=24){s.cash[p]+=2000;this.note(s,`P${p+1}经过起点领取 ¥2000`)}
+      if(prices[i]){if(s.owner[i]<0){s.pending=i;s.phase='buy'}else if(s.owner[i]!==p){const rent=this.rent(s,i);this.pay(s,p,rent,s.owner[i]);this.note(s,`支付租金 ¥${rent}`)}}
+      else if(i===4||i===16){const tax=i===4?1200:800;this.pay(s,p,tax);this.note(s,`缴税 ¥${tax}`)}
+      else if(i===18){s.pos[p]=6;s.jailed[p]=true;this.note(s,'直接送往监狱，不领取起点奖励；下回合停一次')}
+      else if([2,8,14,20].includes(i)){const delta=[1500,1000,500,-500,-800,2000][Math.min(5,Math.floor(random()*6))];if(delta>=0)s.cash[p]+=delta;else this.pay(s,p,-delta);this.note(s,`${names[i]}：${delta>=0?'获得':'支付'} ¥${Math.abs(delta)}`)}
+      return true;
+    },
+    buy(s,yes){if(s.phase!=='buy'||s.pending<0)return false;const i=s.pending,p=s.turn;if(yes){if(s.cash[p]<prices[i])return false;s.cash[p]-=prices[i];s.owner[i]=p;this.note(s,`P${p+1}买下${names[i]}`)}else this.note(s,`P${p+1}放弃购买${names[i]}`);s.pending=-1;s.phase='manage';return true},
+    build(s,i){const p=s.turn,cost=Math.round(prices[i]*.5);if(s.phase!=='manage'||s.bankrupt[p]||s.owner[i]!==p||s.mortgaged[i]||s.houses[i]>=3||s.cash[p]<cost)return false;s.cash[p]-=cost;s.houses[i]++;this.note(s,`${names[i]}升级到 ${s.houses[i]} 级`);return true},
+    mortgage(s,i){const p=s.turn;if(!['roll','manage'].includes(s.phase)||s.owner[i]!==p||s.houses[i]||s.bankrupt[p])return false;const amount=Math.round(prices[i]*(s.mortgaged[i]?.55:.5));if(s.mortgaged[i]){if(s.cash[p]<amount)return false;s.cash[p]-=amount}else s.cash[p]+=amount;s.mortgaged[i]=!s.mortgaged[i];this.note(s,`${names[i]}${s.mortgaged[i]?'已抵押，不收租':'已赎回'}`);return true},
+    sell(s,i){if(s.phase!=='manage'||s.owner[i]!==s.turn||!s.houses[i])return false;s.houses[i]--;s.cash[s.turn]+=Math.round(prices[i]*.25);return true},
+    end(s){if(s.phase!=='manage')return false;const prev=s.turn;do{s.turn=(s.turn+1)%s.players}while(s.bankrupt[s.turn]);if(s.turn<=prev)s.round++;s.phase='roll';return true},
+    valid(s){return s&&s.version===2&&[2,3,4].includes(s.players)&&s.turn>=0&&s.turn<s.players&&['roll','manage','buy','over'].includes(s.phase)&&['cash','pos','jailed','bankrupt'].every(k=>Array.isArray(s[k])&&s[k].length===s.players)&&['owner','houses','mortgaged'].every(k=>Array.isArray(s[k])&&s[k].length===24)&&s.cash.every(v=>Number.isFinite(v)&&v>=0)&&s.pos.every(v=>Number.isInteger(v)&&v>=0&&v<24)&&s.owner.every(v=>Number.isInteger(v)&&v>=-1&&v<s.players)&&s.houses.every(v=>Number.isInteger(v)&&v>=0&&v<=3)&&Array.isArray(s.log)}
+  };
+  return{neighbors,Mines,Sudoku,Monopoly};
+});
 
 </script>
   <script>
@@ -2543,6 +2657,11 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
     ctx.translate(x, y)
     const stroke = selected ? '#F5C542' : 'rgba(255,255,255,.95)'
     const lw = selected ? 4 : 1.8
+    // 白色圆盘底 + 深色外框：飞行棋跑道是彩色格，纯白描边的飞机剪影
+    // 会融进底色，加底盘后任何格子都能一眼定位棋子。
+    ctx.beginPath(); ctx.arc(0, 0, r * 1.32, 0, Math.PI * 2)
+    ctx.fillStyle = '#FFFFFF'; ctx.fill()
+    ctx.strokeStyle = '#18212E'; ctx.lineWidth = Math.max(2, r * 0.2); ctx.stroke()
     ctx.beginPath()
     ctx.moveTo(0, -r * 0.05)
     ctx.lineTo(r * 0.95, r * 0.35)
@@ -4557,6 +4676,820 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
 
 </script>
   <script>
+// Generated from native Guandan.ets by scripts/sync_boardgame_clients.cjs
+(function(root){const exports={};
+"use strict";
+/*
+ * 掼蛋（Guandan）规则引擎
+ *
+ * 独立成文件而不是塞进 Index.ets：Index.ets 已经 8000+ 行，
+ * 而掼蛋的规则逻辑（级牌 / 逢人配 / 板 / 炸弹分级）自成一体，可单测。
+ *
+ * 牌张用字符串表示，沿用斗地主已有的风格（'♠A' / '♥10' / '小王' / '大王'），
+ * 两副牌即同名字符各出现两次。
+ *
+ * 规则依据（多方资料交叉核对）：
+ *  - 牌数：两副牌 108 张，四人每人 27 张，2v2 对家配合
+ *  - 牌点序：2 < 3 < 4 … < A < **级牌** < 小王 < 大王
+ *    （级牌随局升级，不是固定最大；这是新手最容易错的一点）
+ *  - 顺子：固定 5 张连续，A 可当最大(10JQKA)或最小(A2345)，不能跨头(JQKA2)
+ *  - 木板（拖拉机）：固定 3 对连续，如 334455
+ *  - 钢板：固定 2 组三张连续，如 333444
+ *  - 三带二：只比三张的点数，不比带的对子
+ *  - 炸弹：4 张及以上同点，**张数多的大于张数少的**
+ *  - 牌力：四王 > 8炸 > 7炸 > 6炸 > 同花顺 > 5炸 > 4炸 > 其他牌型
+ *  - 逢人配：**红桃级牌**（当级牌是几，红桃几就是逢人配），除大小王外可当任意牌
+ *  - 同类牌型比较需类型相同且张数相同
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.guandanCandidatePlays = exports.guandanCanPlay = exports.guandanWithWilds = exports.guandanBeats = exports.guandanComboName = exports.analyzeGuandan = exports.guandanSortHand = exports.guandanShuffle = exports.guandanDeck = exports.guandanIsJoker = exports.guandanIsWild = exports.guandanSuit = exports.guandanRank = void 0;
+// ===== 基础定义 =====
+/** 自然点数序：2 最小 … A 最大。级牌会在运行时被临时抬高，不在此处体现。 */
+const GD_ORDER = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
+/** 各点数对应的比较权重（级牌会在此基础上动态插到 A 与小王之间） */
+const GD_BASE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+const GD_JOKER_LOW = 20; // 小王
+const GD_JOKER_HIGH = 21; // 大王
+/**
+ * 单张牌的比较权重。
+ * @param card 牌字符串
+ * @param level 当前级牌点数（2=2 … A=14，即 GD_ORDER 下标+2）
+ */
+function guandanRank(card, level) {
+    if (card === '大王')
+        return GD_JOKER_HIGH;
+    if (card === '小王')
+        return GD_JOKER_LOW;
+    const idx = GD_ORDER.indexOf(card.substring(1));
+    if (idx < 0)
+        return 0;
+    // 级牌插到 A(13) 之上、小王(20) 之下
+    const levelIdx = level - 2;
+    if (idx === levelIdx)
+        return 15;
+    return GD_BASE[idx];
+}
+exports.guandanRank = guandanRank;
+/** 牌的花色字符（'♠' '♥' '♣' '♦'），王返回空串 */
+function guandanSuit(card) {
+    return card.length > 1 ? card.charAt(0) : '';
+}
+exports.guandanSuit = guandanSuit;
+/**
+ * 是否「逢人配」：**红桃级牌**。
+ * 例：打 2 时红桃 2；打 5 时红桃 5。
+ */
+function guandanIsWild(card, level) {
+    const idx = GD_ORDER.indexOf(card.substring(1));
+    return guandanSuit(card) === '♥' && idx === level - 2;
+}
+exports.guandanIsWild = guandanIsWild;
+/** 是否王（大小王都不能当逢人配） */
+function guandanIsJoker(card) {
+    return card === '大王' || card === '小王';
+}
+exports.guandanIsJoker = guandanIsJoker;
+/** 造两副牌共 108 张 */
+function guandanDeck() {
+    const suits = ['♠', '♥', '♣', '♦'];
+    const deck = [];
+    for (let copy = 0; copy < 2; copy++) {
+        suits.forEach((suit) => {
+            GD_ORDER.forEach((face) => deck.push(suit + face));
+        });
+        deck.push('小王');
+        deck.push('大王');
+    }
+    return deck;
+}
+exports.guandanDeck = guandanDeck;
+/** 洗牌（Fisher-Yates），返回新数组 */
+function guandanShuffle(deck) {
+    const result = deck.slice();
+    for (let i = result.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const temp = result[i];
+        result[i] = result[j];
+        result[j] = temp;
+    }
+    return result;
+}
+exports.guandanShuffle = guandanShuffle;
+function suitOrder(card) {
+    const suits = ['♠', '♥', '♣', '♦'];
+    const idx = suits.indexOf(guandanSuit(card));
+    return idx < 0 ? 9 : idx;
+}
+/**
+ * 手牌排序：按当前级牌下的实际大小降序，同大小按花色稳定排序。
+ *
+ * ⚠️ tie-break 必须用**数值权重**（花色序号），不能用 `localeCompare`：
+ * 牌面字符串含 '10'，字典序会把 '10' 排到 '3' 前面，导致大张牌反而排在后面。
+ */
+function guandanSortHand(hand, level) {
+    const weight = (card) => guandanRank(card, level) * 10 + suitOrder(card);
+    return hand.slice().sort((a, b) => weight(b) - weight(a));
+}
+exports.guandanSortHand = guandanSortHand;
+// ===== 牌型识别 =====
+/**
+ * 牌的自然点数（不含级牌抬升）：2=1 … A=13，小王=20、大王=21。
+ *
+ * ⚠️ 顺子/木板/钢板的**连续性判定必须用自然点数，不能用 guandanRank()**：
+ * 级牌会被临时抬到 A 之上，用抬升后的值判连续会全部错乱
+ *（例：打 5 时红桃 5 的 rank=15，于是 A2345 判不出连续，而 JQKA2 反倒被判成 A2345）。
+ */
+function naturalRank(card) {
+    if (card === '大王')
+        return GD_JOKER_HIGH;
+    if (card === '小王')
+        return GD_JOKER_LOW;
+    const idx = GD_ORDER.indexOf(card.substring(1));
+    return idx < 0 ? 0 : idx + 1;
+}
+/**
+ * 牌型识别。level = 当前级牌点数（2..14，对应 2..A）。
+ * 返回 null 表示不是合法牌型。
+ *
+ * 支持：
+ *  single       单张
+ *  pair         对子
+ *  trio         三同张（三不带）
+ *  full_house   三带二（只比三张点数）
+ *  straight     顺子（固定 5 张，A 可当最大或最小）
+ *  tractor      木板 / 拖拉机（固定 3 对连续）
+ *  steel        钢板（固定 2 组三张连续）
+ *  wood         同花顺（固定 5 张同花连续）
+ *  bomb         炸弹（4~8 张同点，bombLevel = 张数）
+ *  joker_storm  四王（2 大王 + 2 小王，最大牌型）
+ */
+function analyzeGuandan(cards, level) {
+    const size = cards.length;
+    if (size === 0)
+        return null;
+    // 比较用计数（级牌抬升后的权重，决定大小）
+    const counter = new Map();
+    // 连续性用计数（自然点数，决定牌型是否成立）
+    const natural = new Map();
+    cards.forEach((card) => {
+        const rk = guandanRank(card, level);
+        counter.set(rk, (counter.get(rk) || 0) + 1);
+        const nr = naturalRank(card);
+        natural.set(nr, (natural.get(nr) || 0) + 1);
+    });
+    // ---- 四王（最大）：2 大王 + 2 小王 ----
+    if (size === 4 && cards.filter((c) => c === '大王').length === 2 &&
+        cards.filter((c) => c === '小王').length === 2) {
+        return { type: 'joker_storm', rank: 100, size: 4, bombLevel: 10 };
+    }
+    // ---- 炸弹：4~8 张同点 ----
+    // ⚠️ 上限必须是 8：两副牌里同一个点数最多只有 8 张，
+    // 超过 8 张的输入（脏数据/测试构造）要判为非法牌型，否则会被当成超大炸弹。
+    if (size >= 4 && size <= 8 && counter.size === 1) {
+        let bombRank = 0;
+        counter.forEach((c, r) => {
+            if (c === size)
+                bombRank = r;
+        });
+        if (bombRank !== 0) {
+            return { type: 'bomb', rank: bombRank, size: size, bombLevel: size };
+        }
+    }
+    // ---- 同花顺（固定 5 张同花连续）----
+    const suits = new Set(cards.map((card) => guandanSuit(card)));
+    if (size === 5 && suits.size === 1 && maxCount(natural) === 1) {
+        const seq = sortedKeys(natural);
+        if (isConsecutive(seq) || isAceLow(seq)) {
+            const tail = isAceLow(seq) ? 4 : seq[seq.length - 1];
+            return { type: 'wood', rank: tail, size: 5, bombLevel: 0 };
+        }
+    }
+    // ---- 钢板（固定 2 组三张连续，共 6 张）----
+    if (size === 6 && maxCount(natural) === 3 && natural.size === 2) {
+        const seq = sortedKeys(natural);
+        if (isConsecutive(seq) || (seq[0] === 1 && seq[1] === 13)) {
+            return { type: 'steel', rank: seq[1] === 13 ? 1 : seq[seq.length - 1], size: 6, bombLevel: 0 };
+        }
+    }
+    // ---- 木板 / 拖拉机（固定 3 对连续，共 6 张）----
+    if (size === 6 && maxCount(natural) === 2 && natural.size === 3) {
+        const seq = sortedKeys(natural);
+        if (isConsecutive(seq) || (seq[0] === 1 && seq[1] === 2 && seq[2] === 13)) {
+            return { type: 'tractor', rank: seq[2] === 13 ? 2 : seq[seq.length - 1], size: 6, bombLevel: 0 };
+        }
+    }
+    // ---- 顺子（固定 5 张连续，A 可当最大或最小）----
+    if (size === 5 && maxCount(natural) === 1) {
+        const seq = sortedKeys(natural);
+        if (isConsecutive(seq)) {
+            return { type: 'straight', rank: seq[seq.length - 1], size: 5, bombLevel: 0 };
+        }
+        // A2345：A 接到 2 的下面（自然点数 13 接 1），算最小顺子
+        if (isAceLow(seq)) {
+            return { type: 'straight', rank: 4, size: 5, bombLevel: 0 };
+        }
+    }
+    // ---- 三带二（只比三张点数）----
+    // 三带二必须为三张相同点数加一对。
+    if (size === 5 && counter.size === 2 && Array.from(counter.values()).includes(2)) {
+        let trioRank = 0;
+        counter.forEach((c, r) => {
+            if (c === 3)
+                trioRank = r;
+        });
+        if (trioRank !== 0) {
+            return { type: 'full_house', rank: trioRank, size: 5, bombLevel: 0 };
+        }
+    }
+    // ---- 基础牌型 ----
+    if (size === 1) {
+        return { type: 'single', rank: guandanRank(cards[0], level), size: 1, bombLevel: 0 };
+    }
+    if (size === 2 && maxCount(counter) === 2) {
+        const sorted = sortedKeys(counter);
+        return { type: 'pair', rank: sorted[0], size: 2, bombLevel: 0 };
+    }
+    if (size === 3 && maxCount(counter) === 3) {
+        const sorted = sortedKeys(counter);
+        return { type: 'trio', rank: sorted[0], size: 3, bombLevel: 0 };
+    }
+    return null;
+}
+exports.analyzeGuandan = analyzeGuandan;
+/** 把「自然点数」换成该局面下的实际比较权重 */
+function guandanRankOf(naturalRankValue, level) {
+    if (naturalRankValue >= GD_JOKER_LOW)
+        return naturalRankValue;
+    const face = GD_ORDER[naturalRankValue - 1];
+    if (face === undefined)
+        return naturalRankValue;
+    return guandanRank('♠' + face, level);
+}
+function sortedKeys(counter) {
+    const keys = [];
+    counter.forEach((c, r) => {
+        if (c > 0)
+            keys.push(r);
+    });
+    return keys.sort((a, b) => a - b);
+}
+function maxCount(counter) {
+    let m = 0;
+    counter.forEach((c) => {
+        if (c > m)
+            m = c;
+    });
+    return m;
+}
+/**
+ * 是否等差为 1 的连续序列（按**自然点数**判定）。
+ * 王(20/21)不能出现在顺子/木板/钢板里。
+ */
+function isConsecutive(sorted) {
+    if (sorted.length < 2)
+        return false;
+    if (sorted[sorted.length - 1] >= GD_JOKER_LOW)
+        return false;
+    for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] !== sorted[i - 1] + 1)
+            return false;
+    }
+    return true;
+}
+/**
+ * 是否 A2345（自然点数 13,1,2,3,4 恰好连续，A 当 1 用）。
+ * ⚠️ 必须严格限定为「恰好这 5 个点数且首尾是 13 和 1」，
+ * 否则 JQKA2（11,12,13,13? 不含 2…）这类会被误判。
+ */
+function isAceLow(sorted) {
+    return sorted.length === 5 &&
+        sorted[0] === 1 &&
+        sorted[1] === 2 &&
+        sorted[2] === 3 &&
+        sorted[3] === 4 &&
+        sorted[4] === 13;
+}
+/** 牌型的中文名，供 UI 提示用 */
+function guandanComboName(type) {
+    if (type === 'single')
+        return '单张';
+    if (type === 'pair')
+        return '对子';
+    if (type === 'trio')
+        return '三同张';
+    if (type === 'full_house')
+        return '三带二';
+    if (type === 'straight')
+        return '顺子';
+    if (type === 'tractor')
+        return '木板';
+    if (type === 'steel')
+        return '钢板';
+    if (type === 'wood')
+        return '同花顺';
+    if (type === 'bomb')
+        return '炸弹';
+    if (type === 'joker_storm')
+        return '四大天王';
+    return type;
+}
+exports.guandanComboName = guandanComboName;
+/**
+ * combo 能否压过 last。
+ *
+ * 掼蛋牌力（一张总表，跨类型统一比较）：
+ *   四大天王 > 8炸 > 7炸 > 6炸 > 同花顺 > 5炸 > 4炸 > 普通牌型
+ *
+ * ⚠️ 同花顺是个特殊档：它**只压 5 炸**（比 5 炸大、比 6 炸小），
+ * 但**不能拿去压普通牌型** —— 想出同花顺只能主动出，或者用它压 5 炸。
+ * 所以普通牌型「压不过同花顺」必须返回 false，不能只靠档位大小比较。
+ */
+function guandanBeats(combo, last) {
+    // ⚠️ 必须用 == null 而非 === null：ArkTS 里 last 可能来自 @State 初始化的
+    // undefined（自由出牌态），`undefined === null` 为 false 会一路穿到 isWood(last) 崩掉。
+    if (last === undefined || last === null)
+        return true;
+    const isWood = (c) => c.type === 'wood';
+    const isJokerStorm = (c) => c.type === 'joker_storm';
+    const isBomb = (c) => c.bombLevel >= 4;
+    // 普通牌型：非炸弹、非同花顺、非四王
+    const isPlain = (c) => c.bombLevel === 0 && !isWood(c) && !isJokerStorm(c);
+    // 同花顺按炸弹档位比较，可以压普通牌型。
+    if (isPlain(combo) && isWood(last))
+        return false;
+    // 档位：越大越强。四王最高，同花顺夹在 6 炸(60) 与 5 炸(50) 之间。
+    const tier = (c) => {
+        if (isJokerStorm(c))
+            return 100;
+        if (c.bombLevel >= 6)
+            return 60 + (c.bombLevel - 6); // 6炸=60 7炸=61 8炸=62
+        if (isWood(c))
+            return 55; // 同花顺
+        if (c.bombLevel >= 4)
+            return 40 + (c.bombLevel - 4); // 4炸=40 5炸=41
+        return 10; // 普通牌型
+    };
+    const tc = tier(combo);
+    const tl = tier(last);
+    if (tc !== tl)
+        return tc > tl;
+    // 同档比较
+    if (isPlain(combo) || isPlain(last)) {
+        // 普通牌型之间：类型与张数都一致才能比点数
+        if (combo.type !== last.type || combo.size !== last.size)
+            return false;
+    }
+    return combo.rank > last.rank;
+}
+exports.guandanBeats = guandanBeats;
+// ===== 逢人配 =====
+/**
+ * 尝试用「逢人配」（红桃级牌）把这手牌补成合法牌型。
+ *
+ * 做法：把逢人配从手牌里取出，枚举它顶替的点数（2..A），
+ * 逐个尝试能否构成合法牌型；能则返回该牌型。
+ *
+ * @param cards 待检出的牌
+ * @param level 当前级牌点数（2..14）
+ * @returns 能凑出的牌型；不能则 null
+ */
+function guandanWithWilds(cards, level, last = null) {
+    const wildIndices = [];
+    cards.forEach((card, i) => { if (guandanIsWild(card, level))
+        wildIndices.push(i); });
+    if (wildIndices.length === 0)
+        return analyzeGuandan(cards, level);
+    if (wildIndices.length > 2)
+        return null;
+    const trial = cards.slice();
+    const plain = cards.filter((card) => !guandanIsWild(card, level));
+    const flushSuit = plain.length > 0 && plain.every((card) => guandanSuit(card) === guandanSuit(plain[0])) ? guandanSuit(plain[0]) : '♠';
+    let best = null;
+    const visit = (depth) => {
+        if (depth === wildIndices.length) {
+            const combo = analyzeGuandan(trial, level);
+            if (combo !== null && (last === null || guandanBeats(combo, last)) &&
+                (best === null || guandanBeats(combo, best)))
+                best = combo;
+            return;
+        }
+        // 非同花牌型只比较点数；同花顺必须沿用所有非百搭牌的花色。
+        const suits = [flushSuit];
+        suits.forEach((suit) => {
+            GD_ORDER.forEach((face) => {
+                trial[wildIndices[depth]] = suit + face;
+                visit(depth + 1);
+            });
+        });
+    };
+    visit(0);
+    return best;
+}
+exports.guandanWithWilds = guandanWithWilds;
+/**
+ * 判断这手牌是否可以打出（合法且能压过上家）。
+ * @param cards 选中的牌
+ * @param level 当前级牌
+ * @param last 上家的牌型（自由出牌时传 null）
+ * @param wildMode 是否允许逢人配（一般只在出牌时允许）
+ */
+function guandanCanPlay(cards, level, last, wildMode) {
+    if (cards.length === 0)
+        return false;
+    const combo = wildMode ? guandanWithWilds(cards, level, last) : analyzeGuandan(cards, level);
+    if (combo === null)
+        return false;
+    return guandanBeats(combo, last);
+}
+exports.guandanCanPlay = guandanCanPlay;
+// ===== AI 选牌：枚举候选=====
+/**
+ * 从手牌里枚举所有「能压过 last」的出牌候选，供 AI 挑选。
+ *
+ * 枚举策略（按牌型分类构造，而不是全量子集搜索——2 副牌 27 张手牌做子集搜索会爆）：
+ *   单张/对子/三张/三带二/炸弹：按 rank 分组直接取
+ *   顺子/同花顺/木板/钢板：按自然点数找连续段
+ *   四大天王：4张王
+ *最后用 guandanBeats 过滤 + analyzeGuandan 兜底校验，保证每个候选都是真牌型。
+ *
+ * @param hand 手牌
+ * @param level 当前级牌
+ * @param last 上家牌型；null = 自由出牌
+ * @return 候选牌数组数组，按「张数少 → 点数低」排序（AI 取第一个即最小合法应牌）
+ */
+function guandanCandidatePlays(hand, level, last) {
+    const out = [];
+    const seen = new Set();
+    const push = (cards) => {
+        if (cards.length === 0)
+            return;
+        const key = guandanSortHand(cards, level).join(',');
+        if (seen.has(key))
+            return;
+        const combo = guandanWithWilds(cards, level, last);
+        if (combo === null)
+            return;
+        if (!guandanBeats(combo, last))
+            return;
+        seen.add(key);
+        out.push(cards);
+    };
+    // 按比较权重分组（级牌抬升后的 rank，同 rank 即同点数）
+    const groups = new Map();
+    hand.forEach((card) => {
+        const r = guandanRank(card, level);
+        const bucket = groups.get(r);
+        if (bucket === undefined)
+            groups.set(r, [card]);
+        else
+            bucket.push(card);
+    });
+    const ranks = [];
+    groups.forEach((_cards, r) => ranks.push(r));
+    ranks.sort((a, b) => a - b);
+    // ---- 单张 / 对子 / 三张 / 炸弹（4~8 张） ----
+    ranks.forEach((r) => {
+        const g = groups.get(r);
+        const upper = Math.min(8, g.length);
+        for (let size = 1; size <= upper; size++) {
+            push(g.slice(0, size));
+        }
+    });
+    // ---- 三带二：三张 + 任意两张（点数可不同） ----
+    ranks.forEach((r) => {
+        const trio = groups.get(r).slice(0, 3);
+        if (trio.length < 3)
+            return;
+        const kickers = [];
+        hand.forEach((card) => {
+            if (kickers.length < 2 && guandanRank(card, level) !== r)
+                kickers.push(card);
+        });
+        if (kickers.length === 2)
+            push(trio.concat(kickers));
+    });
+    // ---- 顺子 / 同花顺：自然点数连续 5 段，A 可当 1 或 14 ----
+    // 26个起点太多，改为枚举所有「同点数组」长度 5 的窗口
+    const windows = [];
+    for (let start = 1; start + 4 <= 13; start++) {
+        windows.push([start, start + 1, start + 2, start + 3, start + 4]);
+    }
+    windows.push([1, 2, 3, 4, 13]); // A2345（A 当 1）
+    windows.forEach((win) => {
+        const suits = ['♠', '♥', '♣', '♦'];
+        // 杂花顺子
+        const mixed = [];
+        let ok = true;
+        win.forEach((n) => {
+            const c = pickByNatural(hand, n, level, '');
+            if (c.length === 0)
+                ok = false;
+            else
+                mixed.push(c[0]);
+        });
+        if (ok)
+            push(mixed);
+        // 同花顺（同花色各取一张）
+        suits.forEach((suit) => {
+            const flush = [];
+            win.forEach((n) => {
+                const c = pickByNatural(hand, n, level, suit);
+                if (c.length > 0)
+                    flush.push(c[0]);
+            });
+            if (flush.length === win.length)
+                push(flush);
+        });
+    });
+    // ---- 木板（3 对连续）/ 钢板（2 组三张连续）：点数窗口 × 每点取 2/3 张 ----
+    const runEnumerate = (runLen, per) => {
+        for (let start = 1; start + runLen - 1 <= 13; start++) {
+            const seq = [];
+            let ok = true;
+            for (let k = 0; k < runLen; k++) {
+                const c = pickByNatural(hand, start + k, level, '', per);
+                if (c.length < per) {
+                    ok = false;
+                    break;
+                }
+                // ⚠️ 不能用 seq.push.apply(seq, ...)：ArkTS 禁止 Function.apply（arkts-no-func-apply-call）
+                for (let j = 0; j < per; j++)
+                    seq.push(c[j]);
+            }
+            if (ok)
+                push(seq);
+        }
+        // A 当 1 的木板/钢板窗口（A 参与连续段）
+        if (runLen === 2) {
+            const c = pickByNatural(hand, 13, level, '', per).slice(0, per)
+                .concat(pickByNatural(hand, 1, level, '', per).slice(0, per));
+            if (c.length === per * 2)
+                push(c);
+        }
+        else if (runLen === 3) {
+            const c = pickByNatural(hand, 13, level, '', per).slice(0, per)
+                .concat(pickByNatural(hand, 1, level, '', per).slice(0, per))
+                .concat(pickByNatural(hand, 2, level, '', per).slice(0, per));
+            if (c.length === per * 3)
+                push(c);
+        }
+    };
+    runEnumerate(3, 2); // 木板
+    runEnumerate(2, 3); // 钢板
+    // ---- 四大天王 ----
+    const jokers = hand.filter((c) => guandanIsJoker(c));
+    if (jokers.length === 4)
+        push(jokers.slice(0, 4));
+    // 排序：先按张数少（好走），同张数按比较权重低（浪费最小）
+    out.sort((a, b) => {
+        if (a.length !== b.length)
+            return a.length - b.length;
+        const ca = guandanWithWilds(a, level);
+        const cb = guandanWithWilds(b, level);
+        if (ca.rank !== cb.rank)
+            return ca.rank - cb.rank;
+        return 0;
+    });
+    return out;
+}
+exports.guandanCandidatePlays = guandanCandidatePlays;
+/** 从手牌里取自然点数为 n 的牌，可指定花色；limit 缺省取 1 */
+function pickByNatural(hand, n, level, suit, limit = 1) {
+    const found = [];
+    for (let i = 0; i < hand.length && found.length < (limit > 0 ? limit : 1); i++) {
+        if (naturalRank(hand[i]) !== n)
+            continue;
+        if (suit.length > 0 && guandanSuit(hand[i]) !== suit)
+            continue;
+        found.push(hand[i]);
+    }
+    return found;
+}
+
+if(typeof module==="object"&&module.exports)module.exports=exports;root.ZZGuandan=exports;})(globalThis);
+
+</script>
+  <script>
+(function(C,G){
+  'use strict'
+  C.register('guandan',{title:'掼蛋',note:'双副牌 · 对家配合 · 红桃级牌逢人配',players:'4 人',accent:'#a34444',mount(root){
+    let hands,turn=0,last=null,lastSeat=-1,passes=0,finished=[],selected=new Set(),over=false,level=2
+    const status=C.status(root,''),summary=C.el('p'),table=C.el('p'),hand=C.el('div',{class:'row',style:'flex-wrap:wrap;gap:4px'})
+    root.append(summary,table,hand)
+    const names=['你（红队）','右家（蓝队）','对家（红队）','左家（蓝队）']
+    function deal(){C.cancelPending();const deck=G.guandanShuffle(G.guandanDeck());hands=Array.from({length:4},(_,i)=>G.guandanSortHand(deck.slice(i*27,i*27+27),level));turn=0;last=null;lastSeat=-1;passes=0;finished=[];selected=new Set();over=false;table.textContent='新一局，自由出牌';draw()}
+    function draw(){
+      summary.textContent=`级牌 ${['2','3','4','5','6','7','8','9','10','J','Q','K','A'][level-2]} · ${hands.map((h,i)=>names[i]+' '+h.length+'张').join(' / ')}`
+      if(!over)status.textContent=`轮到${names[turn]}${last?' · 跟牌或不出':' · 自由出牌'}`
+      C.clear(hand);const visible=C.isLocal()?turn:0
+      hands[visible].forEach((card,i)=>hand.appendChild(C.el('button',{text:card,onclick:()=>{if(over||visible!==turn||!C.isPlayer(turn))return;if(selected.has(i))selected.delete(i);else selected.add(i);draw()},style:`min-width:46px;min-height:64px;color:${card.startsWith('♥')||card.startsWith('♦')?'#b52835':'#25324c'};transform:translateY(${selected.has(i)?'-8px':'0'});background:${selected.has(i)?'#fff2a6':'white'}`})))
+    }
+    function next(){do{turn=(turn+1)%4}while(!hands[turn].length);selected.clear();draw();if(C.isAi()&&turn!==0)C.later(ai,450)}
+    function end(){over=true;const first=finished[0],partner=(first+2)%4;let step=finished.indexOf(partner)===1?3:finished.indexOf(partner)===2?2:1;const victory=level===14;status.textContent=`${first%2===0?'红':'蓝'}队获胜 · ${finished.map(i=>names[i]).join(' → ')} · ${victory?'打过 A！🏆':`升 ${step} 级`}`;if(!victory)level=Math.min(14,level+step);draw()}
+    function play(indices){
+      if(over||!indices.length)return false
+      const cards=indices.map(i=>hands[turn][i]);if(cards.some(v=>!v))return false
+      const combo=G.guandanWithWilds(cards,level,last)
+      if(!combo||!G.guandanBeats(combo,last)){status.textContent='所选牌型不合法，或不能压过上一手';return false}
+      indices.slice().sort((a,b)=>b-a).forEach(i=>hands[turn].splice(i,1));last=combo;lastSeat=turn;passes=0
+      table.textContent=`${names[turn]}：${cards.join(' ')}（${G.guandanComboName(combo.type)}）`
+      if(!hands[turn].length)finished.push(turn)
+      if(finished.length===3){finished.push(hands.findIndex(h=>h.length));end();return true}
+      next();return true
+    }
+    function pass(){if(over||!last){status.textContent='自由出牌时不能不出';return}passes++;const active=hands.filter(h=>h.length).length;const needed=active-(hands[lastSeat].length?1:0)
+      if(passes>=needed){const leader=lastSeat;last=null;passes=0;if(hands[leader].length){turn=leader;selected.clear();draw();if(C.isAi()&&turn!==0)C.later(ai,450)}else{const partner=(leader+2)%4;turn=hands[partner].length?partner:leader; if(hands[turn].length){draw();if(C.isAi()&&turn!==0)C.later(ai,450)}else next()}return}next()}
+    function ai(){if(over||turn===0||!C.isAi())return;const choices=G.guandanCandidatePlays(hands[turn],level,last);if(!choices.length){pass();return}const cards=choices[0],used=new Set(),ids=cards.map(card=>{const i=hands[turn].findIndex((v,j)=>v===card&&!used.has(j));used.add(i);return i});play(ids)}
+    const mode=C.modeToggle();root.appendChild(mode.node)
+    C.on('mode',()=>{selected.clear();draw();if(C.isAi()&&turn!==0)C.later(ai,450)})
+    root.appendChild(C.buttonRow([{text:'出牌',primary:true,onClick:()=>{if(C.isPlayer(turn))play([...selected])}},{text:'不出',onClick:()=>{if(C.isPlayer(turn))pass()}},{text:'提示',onClick:()=>{if(!C.isPlayer(turn)||over)return;const cards=G.guandanCandidatePlays(hands[turn],level,last)[0];selected.clear();if(cards){const used=new Set();cards.forEach(card=>{const i=hands[turn].findIndex((v,j)=>v===card&&!used.has(j));used.add(i);selected.add(i)});draw()}else status.textContent='没有合法跟牌，可以不出'}},{text:'下一局',onClick:deal}]))
+    C.rules(root,'双副108张，四人每人27张，对家组队。红桃级牌可配除王外任意牌。顺子五张、木板三对、钢板两组三张；支持同花顺、4至8张炸弹和四王。此入口为单局升级练习，不含比赛进贡/还贡流程。线下多人模式轮流在同一设备操作。')
+    deal()
+  }})
+})(window.ZZCore,window.ZZGuandan)
+
+</script>
+  <script>
+(function (global) {
+  'use strict'
+  const R = {}
+  R.slide2048 = function (board, direction) {
+    const out = board.slice(); let score = 0
+    for (let line = 0; line < 4; line++) {
+      const ids = Array.from({ length: 4 }, (_, i) => direction === 'left' ? line * 4 + i : direction === 'right' ? line * 4 + 3 - i : direction === 'up' ? i * 4 + line : (3 - i) * 4 + line)
+      const values = ids.map(i => board[i]).filter(Boolean), merged = []
+      for (let i = 0; i < values.length; i++) {
+        if (values[i] === values[i + 1]) { merged.push(values[i] * 2); score += values[i] * 2; i++ } else merged.push(values[i])
+      }
+      ids.forEach((id, i) => { out[id] = merged[i] || 0 })
+    }
+    return { board: out, score, changed: out.some((v, i) => v !== board[i]) }
+  }
+  R.sudokuValid = (b, at, value) => b.every((v, i) => i === at || v !== value || !(Math.floor(i / 9) === Math.floor(at / 9) || i % 9 === at % 9 || (Math.floor(i / 27) === Math.floor(at / 27) && Math.floor(i % 9 / 3) === Math.floor(at % 9 / 3))))
+  const water = i => [3, 4, 5].includes(Math.floor(i / 7)) && [1, 2, 4, 5].includes(i % 7)
+  const den = [3, 59], traps = [[2, 4, 10], [52, 58, 60]]
+  R.animalInitial = () => {
+    const b = Array(63).fill(null)
+    ;[[0,7],[6,6],[8,3],[12,2],[14,1],[16,5],[18,4],[20,8]].forEach(([i, rank]) => { b[i] = { side: 0, rank }; b[62 - i] = { side: 1, rank } })
+    return b
+  }
+  R.animalMoves = (b, from) => {
+    const p = b[from]; if (!p) return []
+    const out = []
+    for (const [dr, dc] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      let r = Math.floor(from / 7) + dr, c = from % 7 + dc
+      if (r < 0 || r > 8 || c < 0 || c > 6) continue
+      let to = r * 7 + c
+      if (water(to) && [6,7].includes(p.rank)) {
+        let blocked = false
+        while (water(to)) {
+          if (b[to]) blocked = true
+          r += dr; c += dc; to = r * 7 + c
+        }
+        if (blocked) continue
+      }
+      if (to === den[p.side] || (water(to) && p.rank !== 1)) continue
+      const q = b[to]
+      if (q) {
+        if (q.side === p.side || water(from) !== water(to)) continue
+        const weakened = traps[p.side].includes(to)
+        if (!weakened && ((p.rank === 8 && q.rank === 1) || (p.rank < q.rank && !(p.rank === 1 && q.rank === 8)))) continue
+      }
+      out.push(to)
+    }
+    return out
+  }
+  global.ZZExtraRules = R
+  if (typeof module === 'object' && module.exports) module.exports = R
+  const C = global.ZZCore; if (!C) return
+  const el = C.el
+  function grid(root, cols) {
+    const board = el('div', { style: `display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:4px;max-width:520px;margin:16px auto;width:100%` })
+    root.appendChild(board); return board
+  }
+  function button(board, text, fn, style) { return board.appendChild(el('button', { text, onclick: fn, style: 'min-width:0;min-height:42px;font-size:20px;padding:4px;' + (style || '') })) }
+  function keys(root, fn) {
+    const handler = e => { if (!root.isConnected || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return; if (fn(e.key)) e.preventDefault() }
+    document.addEventListener('keydown', handler)
+    C.on('dispose', () => document.removeEventListener('keydown', handler))
+  }
+  C.register('2048', { title: '2048', note: '滑动合并 · 方向键或按钮', players: '1 人', accent: '#b7791f', mount(root) {
+    let b = Array(16).fill(0), score = 0
+    const status = C.status(root, ''), board = grid(root, 4)
+    function spawn() { const empty = b.map((v,i) => v ? -1 : i).filter(i => i >= 0); if (empty.length) b[empty[Math.floor(Math.random()*empty.length)]] = Math.random() < .9 ? 2 : 4 }
+    function draw() {
+      C.clear(board); b.forEach(v => button(board, v || '·', () => {}, `height:80px;background:${v ? '#f0cf8d' : '#eee7dc'};color:#302419`))
+      const over = !['left','right','up','down'].some(d => R.slide2048(b,d).changed)
+      status.textContent = `得分 ${score}${over ? ' · 无路可走，游戏结束' : b.includes(2048) ? ' · 已合成 2048！可继续挑战' : ' · 相同数字合并'} `
+      C.save('2048', { board:b, score })
+    }
+    function move(d) { const next = R.slide2048(b,d); if (next.changed) { b=next.board; score+=next.score; spawn(); draw() } }
+    const saved = C.load('2048', null)
+    if (saved && Array.isArray(saved.board) && saved.board.length===16 && saved.board.every(n=>Number.isInteger(n)&&n>=0)) { b=saved.board; score=Number(saved.score)||0 } else { spawn(); spawn() }
+    root.appendChild(C.buttonRow(['left','up','down','right'].map((d,i)=>({text:['←','↑','↓','→'][i],onClick:()=>move(d)}))))
+    root.appendChild(C.buttonRow([{text:'新开一局',onClick:()=>{b.fill(0);score=0;spawn();spawn();draw()}}]))
+    keys(root, k => { const d = {ArrowLeft:'left',ArrowUp:'up',ArrowDown:'down',ArrowRight:'right'}[k]; if(d)move(d);return !!d })
+    let touch = null
+    board.ontouchstart=e=>{touch=[e.touches[0].clientX,e.touches[0].clientY]}
+    board.ontouchend=e=>{if(!touch)return;const dx=e.changedTouches[0].clientX-touch[0],dy=e.changedTouches[0].clientY-touch[1];if(Math.max(Math.abs(dx),Math.abs(dy))>20)move(Math.abs(dx)>Math.abs(dy)?dx>0?'right':'left':dy>0?'down':'up');touch=null}
+    board.style.touchAction='none';draw()
+  }})
+  C.register('sudoku', { title:'数独',note:'九宫格 · 冲突检查',players:'1 人',accent:'#426c91',mount(root){
+    const puzzle='530070000600195000098000060800060003400803001700020006060000280000419005000080079'
+    const map = C.shuffle([1,2,3,4,5,6,7,8,9]), fixed=puzzle.split('').map(n=>n==='0'?0:map[Number(n)-1]);let b=fixed.slice(),selected=-1
+    const status=C.status(root,'选择空格，再选择数字。题目具有唯一解。'),board=grid(root,9)
+    function draw(){C.clear(board);b.forEach((v,i)=>button(board,v||' ',()=>{selected=i;draw()},`font-size:19px;min-height:34px;background:${selected===i?'#ffe6a0':fixed[i]?'#e3e7ed':'white'};color:${fixed[i]?'#243048':'#1767b0'};border-right:${i%3===2?'2px solid #333':'1px solid #bbb'};border-bottom:${Math.floor(i/9)%3===2?'2px solid #333':'1px solid #bbb'}`))}
+    function enter(v){if(selected<0||fixed[selected])return;if(v && !R.sudokuValid(b,selected,v)){status.textContent='这个数字与行、列或九宫格冲突';return}b[selected]=v;status.textContent=b.every(Boolean)?'数独完成！🏆':'继续填写';draw()}
+    root.appendChild(C.buttonRow(Array.from({length:9},(_,i)=>({text:String(i+1),onClick:()=>enter(i+1)}))))
+    root.appendChild(C.buttonRow([{text:'清除',onClick:()=>enter(0)},{text:'重开',onClick:()=>{b=fixed.slice();selected=-1;draw()}}]))
+    keys(root,k=>{if(/^[1-9]$/.test(k)){enter(Number(k));return true}if(k==='Backspace'||k==='Delete'){enter(0);return true}return false});draw()
+  }})
+  C.register('memory',{title:'记忆翻牌',note:'配对消除 · 统计步数',players:'1 人',accent:'#7957a6',mount(root){
+    let deck=[],matched=new Set(),open=[],steps=0,locked=false
+    const status=C.status(root,''),board=grid(root,4)
+    function draw(){C.clear(board);deck.forEach((v,i)=>button(board,matched.has(i)||open.includes(i)?v:'？',()=>flip(i),'height:72px'));status.textContent=`${steps} 步 · 已配对 ${matched.size/2}/8${matched.size===16?' · 全部完成！🏆':''}`}
+    function flip(i){if(locked||matched.has(i)||open.includes(i))return;open.push(i);if(open.length===2){steps++;if(deck[open[0]]===deck[open[1]]){open.forEach(j=>matched.add(j));open=[]}else{locked=true;C.later(()=>{open=[];locked=false;draw()},750)}}draw()}
+    function reset(){C.cancelPending();deck=C.shuffle(['🐼','🐯','🐲','🦊','🐸','🐧','🐻','🐰'].flatMap(v=>[v,v]));matched=new Set();open=[];steps=0;locked=false;draw()}
+    root.appendChild(C.buttonRow([{text:'重新洗牌',onClick:reset}]));reset()
+  }})
+  C.register('snake',{title:'贪吃蛇',note:'方向控制 · 撞墙结束',players:'1 人',accent:'#39804e',mount(root){
+    const canvas=el('canvas',{width:400,height:400,style:'width:100%;max-width:500px;touch-action:none'}),ctx=canvas.getContext('2d'),status=C.status(root,'')
+    root.appendChild(canvas);let snake,dir,next,food,over,paused,score,pending=false
+    function newFood(){const empty=[];for(let i=0;i<400;i++)if(!snake.includes(i))empty.push(i);food=empty.length?empty[Math.floor(Math.random()*empty.length)]:-1}
+    function draw(){ctx.fillStyle='#10271c';ctx.fillRect(0,0,400,400);snake.forEach((v,i)=>{ctx.fillStyle=i?'#6ac88b':'#d8ff98';ctx.fillRect(v%20*20+1,Math.floor(v/20)*20+1,18,18)});if(food>=0){ctx.fillStyle='#ff8976';ctx.fillRect(food%20*20+3,Math.floor(food/20)*20+3,14,14)}status.textContent=`得分 ${score}${over?' · 游戏结束':paused?' · 已暂停':''}`}
+    function tick(){if(over||paused)return;dir=next;pending=false;const h=snake[0],r=Math.floor(h/20)+dir[0],c=h%20+dir[1],n=r*20+c,eat=n===food;const body=eat?snake:snake.slice(0,-1);if(r<0||r>=20||c<0||c>=20||body.includes(n)){over=true;draw();return}snake.unshift(n);if(eat){score++;newFood();if(food<0)over=true}else snake.pop();draw();if(!over)C.later(tick,150)}
+    function turn(d){if(pending||d[0]===-dir[0]&&d[1]===-dir[1])return;next=d;pending=true}
+    function reset(){C.cancelPending();snake=[210,209,208];dir=[0,1];next=dir;over=false;paused=false;score=0;pending=false;newFood();draw();C.later(tick,150)}
+    const dirs=[[0,-1],[-1,0],[1,0],[0,1]]
+    root.appendChild(C.buttonRow(dirs.map((d,i)=>({text:['←','↑','↓','→'][i],onClick:()=>turn(d)}))))
+    root.appendChild(C.buttonRow([{text:'暂停 / 继续',onClick:()=>{if(over)return;paused=!paused;draw();if(!paused)C.later(tick,150);else C.cancelPending()}},{text:'重新开始',onClick:reset}]))
+    keys(root,k=>{const i=['ArrowLeft','ArrowUp','ArrowDown','ArrowRight'].indexOf(k);if(i>=0)turn(dirs[i]);return i>=0});reset()
+  }})
+  C.register('animal-chess',{title:'斗兽棋',note:'河流 · 陷阱 · 虎狮跳河',players:'2 人',accent:'#927446',mount(root){
+    let b=R.animalInitial(),side=0,selected=-1,over=false
+    const status=C.status(root,''),board=grid(root,7),names=['','鼠','猫','狗','狼','豹','虎','狮','象']
+    function draw(){C.clear(board);const moves=selected<0?[]:R.animalMoves(b,selected);b.forEach((p,i)=>button(board,p?names[p.rank]:den.includes(i)?'穴':traps.flat().includes(i)?'陷':water(i)?'≈':'·',()=>click(i),`color:${p&&p.side===0?'#c52e33':'#2456a2'};background:${moves.includes(i)?'#d6eda6':selected===i?'#ffe596':water(i)?'#d3ebff':'#f6ecda'}`));if(!over)status.textContent=`轮到${side===0?'红':'蓝'}方`}
+    function move(from,to){b[to]=b[from];b[from]=null;selected=-1;if(to===den[1-side]||!b.some(p=>p&&p.side===1-side)){over=true;status.textContent=`${side===0?'红':'蓝'}方获胜！🏆`;draw();return}side=1-side;if(!b.some((p,i)=>p&&p.side===side&&R.animalMoves(b,i).length)){over=true;status.textContent=`${side===0?'红':'蓝'}方无合法着，对方获胜`;draw();return}draw();if(C.isAi()&&side===1)C.later(ai,350)}
+    function ai(){if(over||side!==1||!C.isAi())return;const choices=[];b.forEach((p,i)=>{if(p&&p.side===1)R.animalMoves(b,i).forEach(t=>choices.push({i,t,score:t===den[0]?1000:b[t]?100+b[t].rank:20-Math.floor(t/7)}))});choices.sort((a,z)=>z.score-a.score);if(choices[0])move(choices[0].i,choices[0].t)}
+    function click(i){if(over||!C.isPlayer(side))return;if(selected>=0&&R.animalMoves(b,selected).includes(i)){move(selected,i);return}selected=b[i]&&b[i].side===side?i:-1;draw()}
+    const mode=C.modeToggle();root.appendChild(mode.node);C.on('mode',()=>{draw();if(C.isAi()&&side===1)C.later(ai,350)})
+    root.appendChild(C.buttonRow([{text:'重开',onClick:()=>{C.cancelPending();b=R.animalInitial();side=0;over=false;selected=-1;draw()}}]))
+    C.rules(root,'象狮虎豹狼狗猫鼠依次吃小，鼠可吃象而象不可吃鼠。只有鼠可入河，水陆不可互吃；虎狮跳河，河中有鼠阻挡不能跳。进入对方陷阱失去战力，进入对方兽穴获胜。');draw()
+  }})
+})(typeof globalThis !== 'undefined' ? globalThis : this)
+
+</script>
+  <script>
+(function(C,R){
+  'use strict';const el=C.el;
+  C.register('minesweeper',{title:'扫雷',note:'首步邻域安全 · 触屏插旗 · 自动续局',players:'1 人',accent:'#477b70',mount(root){
+    const M=R.Mines,saved=C.load('mines-v1',null);let s=M.valid(saved)?saved:M.create(),flagMode=false;
+    const status=C.status(root,''),tools=el('div'),board=el('div',{style:'display:grid;gap:2px;margin:16px auto;width:max-content;max-width:none'}),wrap=el('div',{style:'overflow:auto;max-width:100%'});wrap.appendChild(board);root.append(tools,wrap);
+    function persist(){C.save('mines-v1',s)}
+    function render(){
+      status.textContent=`${s.ended?(s.won?'扫雷成功！🏆':'踩到地雷，本局结束'):'剩余雷 '+(s.mines-s.flags.filter(Boolean).length)} · ${Math.floor(s.elapsed)} 秒 · ${flagMode?'插旗模式':'揭开模式'}`;
+      C.clear(tools);tools.appendChild(C.buttonRow([{text:flagMode?'🚩 插旗中，点击切换揭开':'点击切换 🚩 插旗',primary:flagMode,onClick:()=>{flagMode=!flagMode;render()}},{text:'重新开局',onClick:()=>reset(s.size,s.mines)}]));
+      tools.appendChild(C.buttonRow([{text:'初级 9×9 / 10雷',onClick:()=>reset(9,10)},{text:'中级 12×12 / 24雷',onClick:()=>reset(12,24)},{text:'高级 16×16 / 40雷',onClick:()=>reset(16,40)}]));
+      C.clear(board);board.style.gridTemplateColumns=`repeat(${s.size},32px)`;
+      s.cells.forEach((value,i)=>{
+        const shown=s.shown[i],text=shown?(value<0?'💥':value||'·'):s.flags[i]?'🚩':'';
+        const cell=el('button',{text:String(text),'aria-label':`${Math.floor(i/s.size)+1}行${i%s.size+1}列 ${shown?value<0?'地雷':value+'个相邻雷':s.flags[i]?'已插旗':'未揭开'}`,onclick:()=>action(i,false),oncontextmenu:e=>{e.preventDefault();action(i,true)},style:`width:32px;height:32px;min-height:32px;padding:0;font-size:17px;border:1px solid #c0b7a7;border-radius:3px;font-weight:bold;background:${shown?'#f4eddf':'#d9e3e8'};color:${['#999','#2562ad','#23754d','#c23b39','#7a41a6','#98631e','#218e91','#333','#888'][value]||'#b33'}`});
+        let longPress=null,suppress=false;
+        cell.onpointerdown=e=>{if(e.pointerType==='touch')longPress=C.later(()=>{suppress=true;action(i,true)},450)};
+        cell.onpointerup=cell.onpointercancel=()=>clearTimeout(longPress);
+        cell.addEventListener('click',e=>{if(suppress){e.stopImmediatePropagation();suppress=false}},true);
+        board.appendChild(cell);
+      });persist();
+    }
+    function action(i,flag){if(s.ended)return;if(flag||flagMode)M.flag(s,i);else M.reveal(s,i);C.feedback(s.ended?(s.won?'win':'error'):'move');render()}
+    function reset(size,mines){C.cancelPending();s=M.create(size,mines);render();clock()}
+    let stamp=Date.now();function clock(){const now=Date.now();if(s.started&&!s.ended){s.elapsed+=(now-stamp)/1000;status.textContent=`${s.ended?'对局结束':'剩余雷 '+(s.mines-s.flags.filter(Boolean).length)} · ${Math.floor(s.elapsed)} 秒 · ${flagMode?'插旗模式':'揭开模式'}`;persist()}stamp=now;C.later(clock,1000)}
+    C.rules(root,'首步及周围八格保证无雷。点击揭开；手机可切换插旗模式或长按，电脑右键插旗。已揭开的数字周围旗数匹配时，再点数字可展开其他邻格（错旗会踩雷）。自动保存难度、棋盘、标旗和时间。');render();clock();
+  }});
+  C.register('sudoku',{title:'数独',note:'唯一解 · 草稿 · 撤销与提示 · 自动存档',players:'1 人',accent:'#426c91',mount(root){
+    const S=R.Sudoku,saved=C.load('sudoku-v1',null);let s=S.validSave(saved)?saved:S.create(),selected=-1,noteMode=false,message='选择一个格子，再填数字。';
+    const status=C.status(root,''),board=el('div',{role:'grid','aria-label':'数独棋盘',style:'display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:0;max-width:480px;width:100%;margin:16px auto;border:2px solid #3d4e66'}),controls=el('div');root.append(board,controls);
+    function render(){
+      C.clear(board);const digit=selected>=0?s.cells[selected]:0;
+      s.cells.forEach((v,i)=>{const row=Math.floor(i/9),col=i%9,related=selected>=0&&(row===Math.floor(selected/9)||col===selected%9||Math.floor(i/27)===Math.floor(selected/27)&&Math.floor(col/3)===Math.floor(selected%9/3)),conflict=v&&!S.valid(s.cells,i,v);
+        const cell=el('button',{text:v?String(v):s.notes[i].join(' '),role:'gridcell','aria-selected':i===selected?'true':'false','aria-label':`${row+1}行${col+1}列 ${v||'空'}${s.givens[i]?' 题目数字':''}${conflict?' 冲突':''}`,onclick:()=>{selected=i;render()},style:`aspect-ratio:1;min-height:28px;min-width:0;padding:1px;border-radius:0;border:1px solid #ccd4de;border-right:${col%3===2?'2px solid #3d4e66':'1px solid #ccd4de'};border-bottom:${row%3===2?'2px solid #3d4e66':'1px solid #ccd4de'};font-size:${v?22:10}px;color:${conflict?'#c92939':s.givens[i]?'#283b51':'#246fbd'};background:${i===selected?'#ffe08b':digit&&v===digit?'#d8e5ff':related?'#eef3fa':'white'};font-weight:${s.givens[i]?700:400}`});board.appendChild(cell)});
+      updateStatus();
+      C.clear(controls);const counts=Array(10).fill(0);s.cells.forEach(v=>counts[v]++);
+      controls.appendChild(C.buttonRow(Array.from({length:9},(_,i)=>({text:`${i+1}${counts[i+1]===9?' ✓':''}`,disabled:selected<0||!!s.givens[selected],onClick:()=>enter(i+1)}))));
+      controls.appendChild(C.buttonRow([{text:'擦除',disabled:selected<0||!!s.givens[selected],onClick:()=>enter(0)},{text:noteMode?'草稿：开':'草稿：关',primary:noteMode,onClick:()=>{noteMode=!noteMode;render()}},{text:'撤销',disabled:!s.history.length,onClick:()=>{S.undo(s);message='已撤销上一步';render()}},{text:'提示一格',disabled:selected<0||!!s.givens[selected],onClick:()=>{if(S.hint(s,selected)){message='已提示所选格';render()}}}]));
+      const more=el('details');more.appendChild(el('summary',{text:'选择难度 / 新题'}));more.appendChild(C.buttonRow([{text:'初级新题',onClick:()=>reset('easy')},{text:'标准新题',onClick:()=>reset('normal')}]));controls.appendChild(more);C.save('sudoku-v1',s);
+    }
+    function enter(n){if(selected<0)return;S.enter(s,selected,n,noteMode);const conflict=n&&!noteMode&&!S.valid(s.cells,selected,n);message=conflict?'数字有冲突，红色格可修改':'已填写';if(S.won(s))C.feedback('win');else if(conflict)C.feedback('error');render()}
+    function updateStatus(){status.textContent=S.won(s)?`数独完成！🏆 · ${Math.floor(s.elapsed)}秒 · 使用${s.hints}次提示`:`${message} · ${Math.floor(s.elapsed)}秒 · 提示${s.hints}次${noteMode?' · 草稿模式':''}`}
+    function reset(difficulty){s=S.create(difficulty);selected=-1;message='新题已生成';stamp=Date.now();render();clock()}
+    const handler=e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;if(/^[1-9]$/.test(e.key)){enter(Number(e.key));e.preventDefault()}else if(e.key==='Backspace'||e.key==='Delete'){enter(0);e.preventDefault()}else if(e.key.startsWith('Arrow')){selected=selected<0?0:Math.min(80,Math.max(0,selected+({ArrowLeft:-1,ArrowRight:1,ArrowUp:-9,ArrowDown:9}[e.key]||0)));render();e.preventDefault()}};
+    document.addEventListener('keydown',handler);C.on('dispose',()=>document.removeEventListener('keydown',handler));let stamp=Date.now();function clock(){const now=Date.now();if(!S.won(s))s.elapsed+=(now-stamp)/1000;stamp=now;updateStatus();C.save('sudoku-v1',s);C.later(clock,1000)}
+    C.rules(root,'每行、每列、每个九宫格填入1至9。题目由唯一解底题进行数字置换与转置生成。支持草稿、撤销、提示一格、键盘方向键与自动续局；红色表示重复冲突，提示次数保留在结果中。');render();clock();
+  }});
+})(window.ZZCore,window.ZZCasual);
+
+</script>
+  <script>
 // 大厅路由 + WinUI NavigationView 侧栏
 (function (C) {
   const el = C.el
@@ -4572,14 +5505,25 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
   const btnBack = document.getElementById('btn-back')
   const btnHome = document.getElementById('btn-home')
 
-  const ORDER = ['gobang', 'reversi', 'tictactoe', 'go', 'chinese-chess', 'world-chess', 'jump',
-    'junqi', 'minesweeper', 'ludo', 'rummy', 'monopoly', 'landlord', 'mahjong', 'poker', 'werewolf', 'spy']
+  // 期望顺序；实际展示时再并入 C.games 中其它已注册游戏，避免新增游戏忘了改这里就不显示。
+  const PREFERRED = ['gobang', 'reversi', 'tictactoe', 'go', 'chinese-chess', 'world-chess', 'jump',
+    'junqi', 'animal-chess', 'ludo', 'rummy', 'monopoly', 'landlord', 'guandan', 'mahjong', 'poker',
+    'minesweeper', '2048', 'sudoku', 'memory', 'snake', 'werewolf', 'spy']
 
   const ICONS = {
     gobang: '⚫', reversi: '🌗', tictactoe: '✕', go: '⚪',
     'chinese-chess': '♟️', 'world-chess': '♞', jump: '🔺', junqi: '🎖️',
-    minesweeper: '💣', ludo: '🎲', rummy: '🔢', monopoly: '🏨',
-    landlord: '🃏', mahjong: '🀇', poker: '♠️', werewolf: '🐺', spy: '🕵️'
+    'animal-chess': '🦁', minesweeper: '💣', ludo: '🎲', rummy: '🔢', monopoly: '🏨',
+    landlord: '🃏', guandan: '🂡', mahjong: '🀇', poker: '♠️', werewolf: '🐺', spy: '🕵️',
+    '2048': '🔢', sudoku: '🧩', memory: '🃏', snake: '🐍'
+  }
+
+  // C.games 里注册了但 PREFERRED 没列到的游戏也一并展示，保证"补全"不会被清单漏掉。
+  let ORDER = []
+  function refreshOrder() {
+    const known = new Set(PREFERRED)
+    const extra = Object.keys(C.games).filter((id) => !known.has(id)).sort()
+    ORDER = PREFERRED.concat(extra).filter((id) => !!C.games[id])
   }
 
   const navItems = new Map()
@@ -4672,7 +5616,8 @@ table.board td.last { background: rgba(245, 197, 66, .35); }
     versionTag.title = `铮铮桌游合集 v${C.version} · ${C.runtime}`
   }
   const brandSub = document.getElementById('brand-sub')
-  if (brandSub) brandSub.textContent = `17 种棋牌 · 单机畅玩 · ${C.runtime}`
+  refreshOrder()
+  if (brandSub) brandSub.textContent = `${ORDER.length} 种棋牌 · 单机畅玩 · ${C.runtime}`
 
   buildNav()
   buildLobby()

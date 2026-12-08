@@ -13,14 +13,25 @@
   const btnBack = document.getElementById('btn-back')
   const btnHome = document.getElementById('btn-home')
 
-  const ORDER = ['gobang', 'reversi', 'tictactoe', 'go', 'chinese-chess', 'world-chess', 'jump',
-    'junqi', 'minesweeper', 'ludo', 'rummy', 'monopoly', 'landlord', 'mahjong', 'poker', 'werewolf', 'spy']
+  // 期望顺序；实际展示时再并入 C.games 中其它已注册游戏，避免新增游戏忘了改这里就不显示。
+  const PREFERRED = ['gobang', 'reversi', 'tictactoe', 'go', 'chinese-chess', 'world-chess', 'jump',
+    'junqi', 'animal-chess', 'ludo', 'rummy', 'monopoly', 'landlord', 'guandan', 'mahjong', 'poker',
+    'minesweeper', '2048', 'sudoku', 'memory', 'snake', 'werewolf', 'spy']
 
   const ICONS = {
     gobang: '⚫', reversi: '🌗', tictactoe: '✕', go: '⚪',
     'chinese-chess': '♟️', 'world-chess': '♞', jump: '🔺', junqi: '🎖️',
-    minesweeper: '💣', ludo: '🎲', rummy: '🔢', monopoly: '🏨',
-    landlord: '🃏', mahjong: '🀇', poker: '♠️', werewolf: '🐺', spy: '🕵️'
+    'animal-chess': '🦁', minesweeper: '💣', ludo: '🎲', rummy: '🔢', monopoly: '🏨',
+    landlord: '🃏', guandan: '🂡', mahjong: '🀇', poker: '♠️', werewolf: '🐺', spy: '🕵️',
+    '2048': '🔢', sudoku: '🧩', memory: '🃏', snake: '🐍'
+  }
+
+  // C.games 里注册了但 PREFERRED 没列到的游戏也一并展示，保证"补全"不会被清单漏掉。
+  let ORDER = []
+  function refreshOrder() {
+    const known = new Set(PREFERRED)
+    const extra = Object.keys(C.games).filter((id) => !known.has(id)).sort()
+    ORDER = PREFERRED.concat(extra).filter((id) => !!C.games[id])
   }
 
   const navItems = new Map()
@@ -113,7 +124,8 @@
     versionTag.title = `铮铮桌游合集 v${C.version} · ${C.runtime}`
   }
   const brandSub = document.getElementById('brand-sub')
-  if (brandSub) brandSub.textContent = `17 种棋牌 · 单机畅玩 · ${C.runtime}`
+  refreshOrder()
+  if (brandSub) brandSub.textContent = `${ORDER.length} 种棋牌 · 单机畅玩 · ${C.runtime}`
 
   buildNav()
   buildLobby()
