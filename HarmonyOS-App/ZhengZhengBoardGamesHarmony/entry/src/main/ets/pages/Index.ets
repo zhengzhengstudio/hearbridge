@@ -200,6 +200,29 @@ struct Index {
   @State mineLevel: number = 0
   @State mineSeconds: number = 0
   @State mineFlagMode: boolean = false
+  // 补全游戏状态：斗兽棋 / 2048 / 数独 / 记忆翻牌 / 贪吃蛇
+  @State animalBoard: number[] = Array(63).fill(0)
+  @State animalTurn: number = 0
+  @State animalSelected: number = -1
+  @State animalMoves: number[] = []
+  @State animalStatus: string = ''
+  @State tile2048: number[] = Array(16).fill(0)
+  @State score2048: number = 0
+  @State sudokuCells: number[] = Array(81).fill(0)
+  @State sudokuFixed: boolean[] = Array(81).fill(false)
+  @State sudokuSelected: number = -1
+  @State sudokuStatus: string = ''
+  @State memoryDeck: number[] = []
+  @State memoryOpen: number[] = []
+  @State memoryMatched: boolean[] = Array(16).fill(false)
+  @State memorySteps: number = 0
+  @State memoryBusy: boolean = false
+  @State snakeBody: number[] = [210, 209, 208]
+  @State snakeFood: number = -1
+  @State snakeDir: number = 1
+  @State snakeScore: number = 0
+  @State snakeOver: boolean = false
+  private snakeTimer: number = -1
   @State monopolyCash: number[] = []
   @State monopolyOwner: number[] = []
   @State monopolyPos: number[] = []
@@ -283,7 +306,12 @@ struct Index {
     { id: 'mahjong', title: '麻将', note: '四人牌局', players: '4 人', accent: '#2F855A', icon: $r('app.media.game_mahjong') },
     { id: 'werewolf', title: '狼人杀', note: '身份、发言与投票', players: '6-12 人', accent: '#34495E', icon: $r('app.media.game_party') },
     { id: 'spy', title: '谁是卧底', note: '词语推理与投票', players: '4-10 人', accent: '#D35400', icon: $r('app.media.game_spy') },
-    { id: 'poker', title: '扑克牌', note: '房间牌局 · 多人聊天', players: '2-6 人', accent: '#8A3E45', icon: $r('app.media.game_poker') }
+    { id: 'poker', title: '扑克牌', note: '房间牌局 · 多人聊天', players: '2-6 人', accent: '#8A3E45', icon: $r('app.media.game_poker') },
+    { id: 'animal-chess', title: '斗兽棋', note: '河流陷阱 · 虎狮跳河', players: '2 人', accent: '#927446', icon: $r('app.media.game_chess') },
+    { id: '2048', title: '2048', note: '滑动合并 · 方向键', players: '1 人', accent: '#B7791F', icon: $r('app.media.game_money') },
+    { id: 'sudoku', title: '数独', note: '九宫格 · 冲突检查', players: '1 人', accent: '#426C91', icon: $r('app.media.game_reversi') },
+    { id: 'memory', title: '记忆翻牌', note: '配对消除 · 统计步数', players: '1 人', accent: '#7957A6', icon: $r('app.media.game_cards') },
+    { id: 'snake', title: '贪吃蛇', note: '方向控制 · 撞墙结束', players: '1 人', accent: '#39804E', icon: $r('app.media.game_mine') }
   ]
   private navigationItems: NavigationItem[] = [
     { id: 'lobby', title: '大厅', icon: $r('sys.symbol.house') },
@@ -5795,11 +5823,449 @@ struct Index {
       this.LandlordTable()
     } else if (this.selectedGame === 'mahjong' || this.selectedGame === 'poker') {
       this.CardTable()
+    } else if (this.selectedGame === 'animal-chess') {
+      this.AnimalChessBoard()
+    } else if (this.selectedGame === '2048') {
+      this.Tile2048Board()
+    } else if (this.selectedGame === 'sudoku') {
+      this.SudokuBoard()
+    } else if (this.selectedGame === 'memory') {
+      this.MemoryBoard()
+    } else if (this.selectedGame === 'snake') {
+      this.SnakeBoard()
     } else if (this.selectedGame === 'werewolf' || this.selectedGame === 'spy') {
       this.SocialDeductionTable()
     } else {
       this.PartyTable()
     }
+  }
+
+  // ===== 补全游戏：斗兽棋 / 2048 / 数独 / 记忆翻牌 / 贪吃蛇 =====
+  private animalWater(index: number): boolean {
+    const r = Math.floor(index / 7), c = index % 7
+    return (r === 3 || r === 4 || r === 5) && (c === 1 || c === 2 || c === 4 || c === 5)
+  }
+  private animalIsDen(index: number): boolean { return index === 24 || index === 38 }
+  private animalTrap(index: number): boolean {
+    return [16, 18, 30, 32, 45, 47, 59].includes(index)
+  }
+  private animalRankName(rank: number): string {
+    return ['', '鼠', '猫', '狗', '狼', '豹', '虎', '狮', '象'][rank]
+  }
+  private animalReset(): void {
+    const b: number[] = Array(63).fill(0)
+    const layout: number[][] = [[0, 7], [6, 6], [8, 3], [12, 2], [14, 1], [16, 5], [18, 4], [20, 8]]
+    for (const item of layout) {
+      b[item[0]] = item[1]
+      b[62 - item[0]] = -item[1]
+    }
+    this.animalBoard = b
+    this.animalTurn = 0
+    this.animalSelected = -1
+    this.animalMoves = []
+    this.animalStatus = '红方先行'
+  }
+  private animalLegalMoves(from: number): number[] {
+    const piece: number = this.animalBoard[from]
+    if (piece === 0) return []
+    const rank: number = Math.abs(piece)
+    const side: number = piece > 0 ? 0 : 1
+    const out: number[] = []
+    const dirs: number[][] = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    for (const d of dirs) {
+      let r = Math.floor(from / 7) + d[0], c = from % 7 + d[1]
+      if (r < 0 || r > 8 || c < 0 || c > 6) continue
+      let to = r * 7 + c
+      if (this.animalWater(to) && (rank === 6 || rank === 7)) {
+        let blocked = false
+        while (this.animalWater(to)) {
+          if (this.animalBoard[to] !== 0) blocked = true
+          r += d[0]
+          c += d[1]
+          to = r * 7 + c
+        }
+        if (blocked) continue
+      }
+      if (this.animalIsDen(to)) { out.push(to); continue }
+      if (this.animalWater(to) && rank !== 1) continue
+      const q: number = this.animalBoard[to]
+      if (q !== 0) {
+        const qSide: number = q > 0 ? 0 : 1
+        if (qSide === side || this.animalWater(from) !== this.animalWater(to)) continue
+        const qr = Math.abs(q)
+        const weakened = this.animalTrap(to) && qSide !== side
+        if (!weakened && !((rank === 8 && qr === 1) || (rank === 1 && qr === 8) || rank >= qr)) continue
+      }
+      out.push(to)
+    }
+    return out
+  }
+  private animalPlay(from: number, to: number): void {
+    const b = this.animalBoard.slice()
+    const piece = b[from]
+    b[to] = piece
+    b[from] = 0
+    this.animalBoard = b
+    this.animalSelected = -1
+    this.animalMoves = []
+    const enemyDen = this.animalTurn === 0 ? 38 : 24
+    if (to === enemyDen || !b.some(v => v > 0 && this.animalTurn === 1) || !b.some(v => v < 0 && this.animalTurn === 0)) {
+      this.animalStatus = this.animalTurn === 0 ? '红方获胜！' : '蓝方获胜！'
+      return
+    }
+    this.animalTurn = 1 - this.animalTurn
+    const side = this.animalTurn
+    const hasMove = b.some((v, i) => v !== 0 && (side === 0 ? v > 0 : v < 0) && this.animalLegalMoves(i).length > 0)
+    if (!hasMove) {
+      this.animalStatus = side === 0 ? '红方无路可走，蓝方获胜！' : '蓝方无路可走，红方获胜！'
+      return
+    }
+    this.animalStatus = side === 0 ? '红方行棋' : '蓝方行棋'
+    if (side === 1) this.animalAiMove()
+  }
+  private animalAiMove(): void {
+    const choices: number[][] = []
+    this.animalBoard.forEach((v, i) => {
+      if (v < 0) this.animalLegalMoves(i).forEach(to => {
+        const target = this.animalBoard[to]
+        let score = 20 - Math.floor(to / 7)
+        if (target > 0) score += 100 + Math.abs(target)
+        if (to === 24) score += 1000
+        choices.push([i, to, score])
+      })
+    })
+    if (choices.length === 0) return
+    choices.sort((a, z) => z[2] - a[2])
+    this.animalPlay(choices[0][0], choices[0][1])
+  }
+  private animalTap(index: number): void {
+    if (this.animalStatus.includes('获胜')) return
+    const piece = this.animalBoard[index]
+    if (this.animalSelected >= 0 && this.animalMoves.includes(index)) {
+      this.animalPlay(this.animalSelected, index)
+      return
+    }
+    this.animalSelected = piece !== 0 && (this.animalTurn === 0 ? piece > 0 : piece < 0) ? index : -1
+    this.animalMoves = this.animalSelected >= 0 ? this.animalLegalMoves(this.animalSelected) : []
+  }
+  @Builder
+  AnimalChessBoard() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('斗兽棋').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.textColor())
+        Blank()
+        Text(this.animalStatus || '红方先行').fontSize(13).fontColor(this.accentColor())
+      }.width('100%')
+      ForEach(Array.from({ length: 9 }, (_, r) => r), (r: number) => {
+        Row({ space: 3 }) {
+          ForEach(Array.from({ length: 7 }, (_, c) => c), (c: number) => {
+            const idx = r * 7 + c
+            const piece = this.animalBoard[idx]
+            const isWater = this.animalWater(idx)
+            const isDen = this.animalIsDen(idx)
+            const isTrap = this.animalTrap(idx)
+            Text(piece !== 0 ? this.animalRankName(Math.abs(piece)) : isDen ? '穴' : isTrap ? '陷' : isWater ? '≈' : '·')
+              .fontSize(18).fontWeight(piece !== 0 ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(piece > 0 ? '#C0392B' : piece < 0 ? '#2456A2' : this.mutedColor())
+              .width(38).height(42).textAlign(TextAlign.Center)
+              .backgroundColor(this.animalMoves.includes(idx) ? '#D6EDA6' : this.animalSelected === idx ? '#FFE596' : isWater ? '#D3EBFF' : isDen ? '#F5D98B' : '#F6ECDA')
+              .border({ width: this.animalSelected === idx ? 2 : 1, color: this.animalSelected === idx ? '#8A6D1F' : '#C9BFA8' })
+              .borderRadius(5)
+              .onClick(() => this.animalTap(idx))
+          }, (c: number) => `ac-${r}-${c}`)
+        }.width('100%').justifyContent(FlexAlign.Center)
+      }, (r: number) => `acr-${r}`)
+      Row({ space: 8 }) {
+        Button('重开').onClick(() => this.animalReset())
+        Button('规则说明').onClick(() => { this.gameStatus = '象狮虎豹狼狗猫鼠依次吃小，鼠可吃象；虎狮跳河，鼠可入河；进对方兽穴获胜。' })
+      }.width('100%').justifyContent(FlexAlign.Center)
+      Text(this.gameStatus).fontSize(12).fontColor(this.mutedColor()).width('100%')
+    }.width('100%').padding(10)
+    .onAppear(() => { if (this.animalBoard.every(v => v === 0)) this.animalReset() })
+  }
+
+  private slide2048Line(line: number[]): { cells: number[], gain: number } {
+    const vals = line.filter(v => v > 0)
+    const out: number[] = []
+    let gain = 0
+    for (let i = 0; i < vals.length; i++) {
+      if (i + 1 < vals.length && vals[i] === vals[i + 1]) {
+        out.push(vals[i] * 2)
+        gain += vals[i] * 2
+        i++
+      } else {
+        out.push(vals[i])
+      }
+    }
+    while (out.length < 4) out.push(0)
+    return { cells: out, gain: gain }
+  }
+  private move2048(dir: number): void {
+    const old = this.tile2048.slice()
+    let next: number[] = Array(16).fill(0)
+    let gain = 0
+    for (let line = 0; line < 4; line++) {
+      const ids: number[] = []
+      for (let i = 0; i < 4; i++) {
+        if (dir === 0) ids.push(line * 4 + i)
+        else if (dir === 1) ids.push(line * 4 + (3 - i))
+        else if (dir === 2) ids.push(i * 4 + line)
+        else ids.push((3 - i) * 4 + line)
+      }
+      const vals = ids.map(i => old[i])
+      const res = this.slide2048Line(vals)
+      gain += res.gain
+      ids.forEach((id, i) => { next[id] = res.cells[i] })
+    }
+    if (next.every((v, i) => v === old[i])) return
+    const empty = next.map((v, i) => v === 0 ? i : -1).filter(i => i >= 0)
+    if (empty.length > 0) next[empty[Math.floor(Math.random() * empty.length)]] = Math.random() < 0.9 ? 2 : 4
+    this.tile2048 = next
+    this.score2048 += gain
+  }
+  private reset2048(): void {
+    let b: number[] = Array(16).fill(0)
+    for (let k = 0; k < 2; k++) {
+      const empty = b.map((v, i) => v === 0 ? i : -1).filter(i => i >= 0)
+      b[empty[Math.floor(Math.random() * empty.length)]] = 2
+    }
+    this.tile2048 = b
+    this.score2048 = 0
+  }
+  @Builder
+  Tile2048Board() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('2048').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.textColor())
+        Blank()
+        Text(`得分 ${this.score2048}`).fontSize(15).fontColor(this.accentColor())
+      }.width('100%')
+      ForEach([0, 1, 2, 3], (r: number) => {
+        Row({ space: 6 }) {
+          ForEach([0, 1, 2, 3], (c: number) => {
+            const v = this.tile2048[r * 4 + c]
+            Text(v > 0 ? `${v}` : '·')
+              .fontSize(22).fontWeight(FontWeight.Bold)
+              .fontColor(v > 0 ? '#302419' : '#B0A79A')
+              .width(58).height(58).textAlign(TextAlign.Center)
+              .backgroundColor(v > 0 ? '#F0CF8D' : '#EAE3D8')
+              .borderRadius(8)
+          }, (c: number) => `t-${r}-${c}`)
+        }.width('100%').justifyContent(FlexAlign.Center)
+      }, (r: number) => `tr-${r}`)
+      Row({ space: 8 }) {
+        Button('←').onClick(() => this.move2048(0))
+        Button('↑').onClick(() => this.move2048(2))
+        Button('↓').onClick(() => this.move2048(3))
+        Button('→').onClick(() => this.move2048(1))
+        Button('重开').onClick(() => this.reset2048())
+      }.width('100%').justifyContent(FlexAlign.Center)
+      Text('相同数字滑动合并，拼出 2048。').fontSize(12).fontColor(this.mutedColor())
+    }.width('100%').padding(10)
+    .onAppear(() => { if (this.tile2048.every(v => v === 0)) this.reset2048() })
+  }
+
+  private readonly sudokuPuzzle: string = '530070000600195000098000060800060003400803001700020006060000280000419005000080079'
+  private sudokuValid(at: number, value: number): boolean {
+    for (let i = 0; i < 81; i++) {
+      if (i === at || this.sudokuCells[i] !== value) continue
+      const sameRow = Math.floor(i / 9) === Math.floor(at / 9)
+      const sameCol = i % 9 === at % 9
+      const sameBox = Math.floor(i / 27) === Math.floor(at / 27) && Math.floor(i % 9 / 3) === Math.floor(at % 9 / 3)
+      if (sameRow || sameCol || sameBox) return false
+    }
+    return true
+  }
+  private sudokuEnter(value: number): void {
+    if (this.sudokuSelected < 0 || this.sudokuFixed[this.sudokuSelected]) return
+    if (value !== 0 && !this.sudokuValid(this.sudokuSelected, value)) {
+      this.sudokuStatus = '数字与行、列或九宫格冲突'
+      return
+    }
+    const cells = this.sudokuCells.slice()
+    cells[this.sudokuSelected] = value
+    this.sudokuCells = cells
+    this.sudokuStatus = cells.every(v => v > 0) ? '数独完成！' : '继续填写'
+  }
+  private sudokuReset(): void {
+    const fixed: boolean[] = Array(81).fill(false)
+    const cells: number[] = []
+    for (let i = 0; i < 81; i++) {
+      const ch = Number(this.sudokuPuzzle.charAt(i))
+      cells.push(ch)
+      fixed[i] = ch > 0
+    }
+    this.sudokuCells = cells
+    this.sudokuFixed = fixed
+    this.sudokuSelected = -1
+    this.sudokuStatus = '选择空格后填入 1-9'
+  }
+  @Builder
+  SudokuBoard() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('数独').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.textColor())
+        Blank()
+        Text(this.sudokuStatus || '选择空格后填入 1-9').fontSize(12).fontColor(this.accentColor())
+      }.width('100%')
+      Column({ space: 0 }) {
+        ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8], (r: number) => {
+          Row({ space: 0 }) {
+            ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8], (c: number) => {
+              const idx = r * 9 + c
+              const v = this.sudokuCells[idx]
+              Text(v > 0 ? `${v}` : ' ')
+                .fontSize(16)
+                .fontWeight(this.sudokuFixed[idx] ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.sudokuFixed[idx] ? '#283B51' : '#246FBD')
+                .width(34).height(34).textAlign(TextAlign.Center)
+                .backgroundColor(this.sudokuSelected === idx ? '#FFE08B' : '#FFFFFF')
+                .border({ width: 1, color: '#CCD4DE' })
+                .onClick(() => { this.sudokuSelected = idx })
+            }, (c: number) => `sd-${r}-${c}`)
+          }
+        }, (r: number) => `sdr-${r}`)
+      }.border({ width: 2, color: '#3D4E66' })
+      Row({ space: 4 }) {
+        ForEach([1, 2, 3, 4, 5, 6, 7, 8, 9], (n: number) => {
+          Button(`${n}`).width(34).height(38).fontSize(15).onClick(() => this.sudokuEnter(n))
+        }, (n: number) => `sdnum-${n}`)
+      }.width('100%').justifyContent(FlexAlign.Center)
+      Row({ space: 8 }) {
+        Button('擦除').onClick(() => this.sudokuEnter(0))
+        Button('重开').onClick(() => this.sudokuReset())
+      }.width('100%').justifyContent(FlexAlign.Center)
+    }.width('100%').padding(10)
+    .onAppear(() => { if (this.sudokuCells.length !== 81) this.sudokuReset() })
+  }
+
+  private memoryReset(): void {
+    let deck: number[] = []
+    for (let i = 0; i < 8; i++) { deck.push(i); deck.push(i) }
+    for (let i = deck.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const t = deck[i]; deck[i] = deck[j]; deck[j] = t
+    }
+    this.memoryDeck = deck
+    this.memoryMatched = Array(16).fill(false)
+    this.memoryOpen = []
+    this.memorySteps = 0
+    this.memoryBusy = false
+  }
+  private memoryTap(index: number): void {
+    if (this.memoryBusy || this.memoryMatched[index] || this.memoryOpen.includes(index)) return
+    const open = this.memoryOpen.slice()
+    open.push(index)
+    this.memoryOpen = open
+    if (open.length === 2) {
+      this.memorySteps++
+      if (this.memoryDeck[open[0]] === this.memoryDeck[open[1]]) {
+        const matched = this.memoryMatched.slice()
+        matched[open[0]] = true
+        matched[open[1]] = true
+        this.memoryMatched = matched
+        this.memoryOpen = []
+      } else {
+        this.memoryBusy = true
+        setTimeout(() => { this.memoryOpen = []; this.memoryBusy = false }, 700)
+      }
+    }
+  }
+  private memoryFace(index: number): string {
+    const symbols: string[] = ['🐼', '🐯', '🐲', '🦊', '🐸', '🐧', '🐻', '🐰']
+    return this.memoryMatched[index] || this.memoryOpen.includes(index) ? symbols[this.memoryDeck[index]] : '？'
+  }
+  @Builder
+  MemoryBoard() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('记忆翻牌').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.textColor())
+        Blank()
+        Text(`${this.memorySteps} 步 · ${this.memoryMatched.filter(v => v).length / 2}/8`).fontSize(13).fontColor(this.accentColor())
+      }.width('100%')
+      ForEach([0, 1, 2, 3], (r: number) => {
+        Row({ space: 6 }) {
+          ForEach([0, 1, 2, 3], (c: number) => {
+            const idx = r * 4 + c
+            Text(this.memoryDeck.length > 0 ? this.memoryFace(idx) : '？')
+              .fontSize(24).width(56).height(56).textAlign(TextAlign.Center)
+              .backgroundColor(this.memoryMatched[idx] ? '#D6EDA6' : this.memoryOpen.includes(idx) ? '#FFE596' : '#5550A0')
+              .fontColor(this.memoryMatched[idx] || this.memoryOpen.includes(idx) ? '#222' : '#FFFFFF')
+              .borderRadius(8)
+              .onClick(() => this.memoryTap(idx))
+          }, (c: number) => `mem-${r}-${c}`)
+        }.width('100%').justifyContent(FlexAlign.Center)
+      }, (r: number) => `memr-${r}`)
+      Button('重新洗牌').onClick(() => this.memoryReset())
+    }.width('100%').padding(10)
+    .onAppear(() => { if (this.memoryDeck.length === 0) this.memoryReset() })
+  }
+
+  private snakeNewFood(): void {
+    const empty: number[] = []
+    for (let i = 0; i < 400; i++) if (!this.snakeBody.includes(i)) empty.push(i)
+    this.snakeFood = empty.length > 0 ? empty[Math.floor(Math.random() * empty.length)] : -1
+  }
+  private snakeTick(): void {
+    if (this.snakeOver) return
+    const head = this.snakeBody[0]
+    const r = Math.floor(head / 20) + (this.snakeDir === 2 ? 1 : this.snakeDir === 3 ? -1 : 0)
+    const c = head % 20 + (this.snakeDir === 0 ? -1 : this.snakeDir === 1 ? 1 : 0)
+    if (r < 0 || r >= 20 || c < 0 || c >= 20) { this.snakeOver = true; return }
+    const next = r * 20 + c
+    const eat = next === this.snakeFood
+    const body = eat ? this.snakeBody.slice() : this.snakeBody.slice(0, -1)
+    if (body.includes(next)) { this.snakeOver = true; return }
+    this.snakeBody = [next].concat(body)
+    if (eat) { this.snakeScore++; this.snakeNewFood() }
+    this.snakeTimer = setTimeout(() => this.snakeTick(), 160)
+  }
+  private snakeReset(): void {
+    clearTimeout(this.snakeTimer)
+    this.snakeBody = [210, 209, 208]
+    this.snakeDir = 1
+    this.snakeScore = 0
+    this.snakeOver = false
+    this.snakeNewFood()
+    this.snakeTimer = setTimeout(() => this.snakeTick(), 160)
+  }
+  private snakeTurn(dir: number): void {
+    if (Math.abs(dir - this.snakeDir) === 2) return
+    this.snakeDir = dir
+  }
+  @Builder
+  SnakeBoard() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('贪吃蛇').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.textColor())
+        Blank()
+        Text(`得分 ${this.snakeScore}${this.snakeOver ? ' · 结束' : ''}`).fontSize(14).fontColor(this.accentColor())
+      }.width('100%')
+      Column({ space: 0 }) {
+        ForEach(Array.from({ length: 20 }, (_, r) => r), (r: number) => {
+          Row({ space: 0 }) {
+            ForEach(Array.from({ length: 20 }, (_, c) => c), (c: number) => {
+              const idx = r * 20 + c
+              const isHead = this.snakeBody.length > 0 && this.snakeBody[0] === idx
+              const isBody = this.snakeBody.indexOf(idx) > 0
+              const isFood = this.snakeFood === idx
+              Text(isHead ? '●' : isBody ? '○' : isFood ? '★' : '')
+                .fontSize(12).fontColor(isHead ? '#D8FF98' : isBody ? '#6AC88B' : '#FF8976')
+                .width(16).height(16).textAlign(TextAlign.Center).backgroundColor('#10271C')
+            }, (c: number) => `sn-${r}-${c}`)
+          }
+        }, (r: number) => `snr-${r}`)
+      }
+      Row({ space: 8 }) {
+        Button('←').onClick(() => this.snakeTurn(0))
+        Button('↑').onClick(() => this.snakeTurn(3))
+        Button('↓').onClick(() => this.snakeTurn(2))
+        Button('→').onClick(() => this.snakeTurn(1))
+        Button('重开').onClick(() => this.snakeReset())
+      }.width('100%').justifyContent(FlexAlign.Center)
+    }.width('100%').padding(10)
+    .onAppear(() => { if (this.snakeFood < 0) this.snakeReset() })
+    .onDisappear(() => clearTimeout(this.snakeTimer))
   }
 
   @Builder
