@@ -531,6 +531,8 @@ struct Index {
     if (game === 'checkers') return $r('app.media.jump_board')
     if (game === 'ludo') return $r('app.media.ludo_board')
     if (game === 'junqi') return $r('app.media.junqi_board')
+    // world-chess 用纯 Grid 色块绘制（WorldChessBoard），不需要底图；
+    // 绝不能回落到 reversi_board，否则会出现「国际象棋顶着黑白棋盘」的错图。
     return $r('app.media.reversi_board')
   }
 
@@ -4301,13 +4303,15 @@ struct Index {
               .height('4.6%')
               .backgroundColor(this.ludoPlayerColor[Math.floor(index / 4)])
               .borderRadius(99)
+              // 深色外框 + 白色内圈：跑道是彩色格，纯白/纯彩棋子都会融进底色。
+              // 两层对比描边保证任何格子上一眼能定位棋子；可选态换成金色高亮。
               .border({
-                width: this.ludoPickable(index) ? 3 : 1.5,
-                color: this.ludoPickable(index) ? '#F5C542' : '#FFFFFF'
+                width: this.ludoPickable(index) ? 3.5 : 2.5,
+                color: this.ludoPickable(index) ? '#F5C542' : '#18212E'
               })
               .shadow(this.ludoPickable(index) ?
-                { radius: 8, color: '#F5C542', offsetX: 0, offsetY: 0 } :
-                { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
+                { radius: 10, color: '#F5C542', offsetX: 0, offsetY: 0 } :
+                { radius: 3, color: '#66000000', offsetX: 0, offsetY: 1 })
               .position({ x: `${this.ludoPlanePos(index)[0]}%`, y: `${this.ludoPlanePos(index)[1]}%` })
               .markAnchor({ x: '50%', y: '50%' })
               .onClick(() => this.ludoPlaneTap(index))

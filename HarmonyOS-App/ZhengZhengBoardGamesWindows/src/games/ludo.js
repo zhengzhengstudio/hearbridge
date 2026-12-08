@@ -106,6 +106,11 @@
     ctx.translate(x, y)
     const stroke = selected ? '#F5C542' : 'rgba(255,255,255,.95)'
     const lw = selected ? 4 : 1.8
+    // 白色圆盘底 + 深色外框：飞行棋跑道是彩色格，纯白描边的飞机剪影
+    // 会融进底色，加底盘后任何格子都能一眼定位棋子。
+    ctx.beginPath(); ctx.arc(0, 0, r * 1.32, 0, Math.PI * 2)
+    ctx.fillStyle = '#FFFFFF'; ctx.fill()
+    ctx.strokeStyle = '#18212E'; ctx.lineWidth = Math.max(2, r * 0.2); ctx.stroke()
     ctx.beginPath()
     ctx.moveTo(0, -r * 0.05)
     ctx.lineTo(r * 0.95, r * 0.35)

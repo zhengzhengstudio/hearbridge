@@ -4384,7 +4384,9 @@ struct Index {
               .height('4.6%')
               .backgroundColor(this.ludoPlayerColor[Math.floor(index / 4)])
               .borderRadius(99)
-              .border({ width: 1.5, color: '#FFFFFF' })
+              // 彩色跑道上的白框会融进浅色格；深色外框让棋子始终可辨。
+              .border({ width: 2.5, color: '#18212E' })
+              .shadow({ radius: 3, color: '#66000000', offsetX: 0, offsetY: 1 })
               .position({ x: `${this.ludoPlanePos(index)[0]}%`, y: `${this.ludoPlanePos(index)[1]}%` })
               .markAnchor({ x: '50%', y: '50%' })
           }

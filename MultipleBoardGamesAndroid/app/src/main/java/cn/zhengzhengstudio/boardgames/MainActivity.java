@@ -5135,6 +5135,20 @@ public final class MainActivity extends Activity {
         }
 
         private void drawLudoPlane(Canvas canvas, float x, float y, float radius, int color) {
+            // 棋子底盘：白色圆底 + 深色描边 + 内圈。飞行棋主跑道是彩色格，
+            // 只画飞机剪影会与底色混在一起（截图里白点几乎看不见），
+            // 统一加高对比底盘，任何格子上都能一眼看清棋子位置。
+            float disc = radius * 1.18f;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.rgb(255, 255, 255));
+            canvas.drawCircle(x, y, disc, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1.6f, radius * 0.22f));
+            paint.setColor(Color.rgb(24, 30, 39));
+            canvas.drawCircle(x, y, disc, paint);
+            paint.setStrokeWidth(Math.max(1f, radius * 0.12f));
+            paint.setColor(color);
+            canvas.drawCircle(x, y, disc * 0.82f, paint);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(color);
             Path plane = new Path();
