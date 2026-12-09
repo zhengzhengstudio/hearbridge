@@ -534,6 +534,9 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams discoveryLeft = new LinearLayout.LayoutParams(0, dp(compact ? 82 : 90), 1);
         discoveryLeft.setMargins(0, 0, dp(5), 0);
         discovery.addView(discoveryCard("排行榜", "看看本周高手", this::showLeaderboard), discoveryLeft);
+        LinearLayout.LayoutParams discoveryMid = new LinearLayout.LayoutParams(0, dp(compact ? 82 : 90), 1);
+        discoveryMid.setMargins(dp(5), 0, dp(5), 0);
+        discovery.addView(discoveryCard("Pikafish 象棋", "内置引擎对局", this::openPikafish), discoveryMid);
         LinearLayout.LayoutParams discoveryRight = new LinearLayout.LayoutParams(0, dp(compact ? 82 : 90), 1);
         discoveryRight.setMargins(dp(5), 0, 0, 0);
         discovery.addView(discoveryCard("闯关练习", "按难度练一局", this::startChallengeMode), discoveryRight);
@@ -1296,12 +1299,13 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("棋局研习")
                 .setMessage("残局：题面由系统摆好，你只需走下一步。\n自建棋盘：选择棋子后自行摆放，再校验并开始。")
-                .setItems(new String[]{"分析当前局面", "开始残局训练", "自建棋盘", "AI 难度 · " + aiDifficultyName()},
+                .setItems(new String[]{"分析当前局面", "开始残局训练", "自建棋盘", "AI 难度 · " + aiDifficultyName(), "Pikafish 引擎对局"},
                         (dialog, which) -> {
                             if (which == 0) analyzeCurrentBoard();
                             else if (which == 1) loadBuiltInPuzzle();
                             else if (which == 2) toggleBoardEditor();
-                            else showAiDifficultyDialog();
+                            else if (which == 3) showAiDifficultyDialog();
+                            else openPikafish();
                         })
                 .setNegativeButton("关闭", null)
                 .show();
@@ -2413,6 +2417,17 @@ public final class MainActivity extends Activity {
         String game = webGameType(gameType);
         if ("chinese-chess".equals(game)) return "chess.html";
         return game.replaceAll("[^a-z0-9-]", "") + ".html";
+    }
+
+    private void openPikafish() {
+        String url = boardApiBase() + "/boardgames/chess.html?v=pikafish-app";
+        try {
+            Intent intent = new Intent(this, PikafishWebViewActivity.class);
+            intent.putExtra(PikafishWebViewActivity.EXTRA_URL, url);
+            startActivity(intent);
+        } catch (Exception e) {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        }
     }
 
     private void continueOnWeb() {

@@ -1,5 +1,6 @@
 import http from '@ohos.net.http'
 import webSocket from '@ohos.net.webSocket'
+import webview from '@ohos.web.webview'
 import audio from '@ohos.multimedia.audio'
 import util from '@ohos.util'
 import preferences from '@ohos.data.preferences'
@@ -120,6 +121,7 @@ struct Index {
   @State page: string = 'lobby'
   @State activeTab: string = 'lobby'
   @State secondaryPage: string = ''
+  private pikafishController: webview.WebviewController = new webview.WebviewController()
   @State selectedGame: string = 'gobang'
   @State gameSearchText: string = ''
   @State gameCategory: string = 'all'
@@ -801,6 +803,7 @@ struct Index {
     if (this.secondaryPage === 'feedback') return '反馈问题'
     if (this.secondaryPage === 'about') return '关于桌游中心'
     if (this.secondaryPage === 'study') return '棋局研习'
+    if (this.secondaryPage === 'pikafish') return 'Pikafish 象棋'
     if (this.activeTab === 'lobby') return '铮铮桌游中心'
     if (this.activeTab === 'room') return '联机房间'
     if (this.activeTab === 'games') return '游戏'
@@ -3266,6 +3269,24 @@ struct Index {
   }
 
   @Builder
+  PikafishPanel() {
+    Column({ space: 8 }) {
+      Text('内置 Pikafish 引擎 · 与网页版同源')
+        .fontSize(13)
+        .fontColor(this.textColor())
+      Web({
+        src: 'https://zhengzhengstudio.cn/boardgames/chess.html?v=pikafish-app',
+        controller: this.pikafishController
+      })
+        .width('100%')
+        .height(600)
+        .javaScriptAccess(true)
+        .domStorageAccess(true)
+    }
+    .width('100%')
+  }
+
+  @Builder
   TopBar() {
     Row({ space: 12 }) {
       if (this.page === 'game' || this.activeTab !== 'lobby' || this.secondaryPage.length > 0) {
@@ -3676,6 +3697,15 @@ struct Index {
           .backgroundColor(this.accentColor())
           .borderRadius(8)
           .onClick(() => this.beginStudy())
+
+        Button('Pikafish 引擎对局（网页版）')
+          .width('100%')
+          .height(44)
+          .fontSize(14)
+          .backgroundColor(this.controlColor())
+          .fontColor(this.controlTextColor())
+          .borderRadius(8)
+          .onClick(() => this.openSecondary('pikafish'))
       }
       .width('100%')
       .padding(16)
@@ -7385,6 +7415,8 @@ struct Index {
             this.AboutPanel()
           } else if (this.secondaryPage === 'study') {
             this.StudyHub()
+          } else if (this.secondaryPage === 'pikafish') {
+            this.PikafishPanel()
           } else if (this.page === 'game') {
             this.GameRoom()
           } else if (this.activeTab === 'lobby') {

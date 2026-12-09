@@ -25,5 +25,9 @@
                 <data android:scheme="zhengzhengboardgames" android:host="join" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".PikafishWebViewActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:exported="false" />
     </application>
 </manifest>
