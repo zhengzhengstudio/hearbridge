@@ -2722,11 +2722,11 @@ const syncBoardGamesRelease = async () => {
     const site = path.join(__dirname, 'website');
     const privateApps = path.join(site, 'api', 'apps');
     const publicApps = path.join(site, 'zhengzhengstudio.cn', 'api', 'apps');
-    const names = ['ZhengZhengBoardGames-Android-v1.4.7.apk', 'ZhengZhengBoardGames-Android-latest.apk'];
+    const names = ['ZhengZhengBoardGames-Android-v1.4.8.apk', 'ZhengZhengBoardGames-Android-latest.apk'];
     const expected = JSON.parse(fs.readFileSync(path.join(privateApps, 'client-downloads.json'), 'utf8'))
         .apps.find(app => app.id === 'cn.zhengzhengstudio.boardgames');
-    if (!expected || expected.version !== '1.4.7' || expected.build !== 39) {
-        throw new Error('BoardGames 1.4.7 Android release metadata missing');
+    if (!expected || expected.version !== '1.4.8' || expected.build !== 40) {
+        throw new Error('BoardGames 1.4.8 Android release metadata missing');
     }
     const harmonyIds = [
         'cn.zhengzhengstudio.boardgames.hmos',
@@ -2802,9 +2802,9 @@ const syncBoardGamesRelease = async () => {
                 else merged.apps.push(replacement);
             }
             if (boardgamesOnly) {
-                merged.latestVersion = '1.4.7';
-                merged.latestBuild = 39;
-                merged.versionCode = 39;
+                merged.latestVersion = '1.4.8';
+                merged.latestBuild = 40;
+                merged.versionCode = 40;
                 merged.downloads = { ...(merged.downloads || {}), android: local.apps.find(app => app.id === 'cn.zhengzhengstudio.boardgames'),
                     harmonyosOnline: local.apps.find(app => app.id === harmonyIds[0]),
                     harmonyosOffline: local.apps.find(app => app.id === harmonyIds[1]) };
@@ -2819,7 +2819,7 @@ const syncBoardGamesRelease = async () => {
     }
     for (const remotePath of ['api/data/changelogs.json', 'zhengzhengstudio.cn/api/changelogs.json']) {
         const local = JSON.parse(fs.readFileSync(path.join(site, remotePath), 'utf8'));
-        const releases = ['2026-12-04-boardgames-screen-horses', '2026-12-04-boardgames-harmony-screen-horses']
+        const releases = ['2026-12-09-boardgames-pikafish', '2026-12-04-boardgames-screen-horses', '2026-12-04-boardgames-harmony-screen-horses']
             .map(id => local.find(item => item.id === id));
         if (releases.some(item => !item)) throw new Error(`BoardGames changelog missing: ${remotePath}`);
         const publicPath = remotePath.replace(/^zhengzhengstudio\.cn\//, '');

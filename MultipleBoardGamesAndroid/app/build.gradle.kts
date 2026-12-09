@@ -45,8 +45,8 @@ android {
         applicationId = "cn.zhengzhengstudio.boardgames"
         minSdk = 24
         targetSdk = 36
-        versionCode = 33
-        versionName = "1.4.1"
+        versionCode = 40
+        versionName = "1.4.8"
     }
 
 }
